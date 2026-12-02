@@ -7,7 +7,10 @@ import com.example.data.entity.CallRecordingEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.pjsip.pjsua2.AudioMedia
 import org.pjsip.pjsua2.AudioMediaRecorder
+import org.pjsip.pjsua2.pjmedia_type
+import org.pjsip.pjsua2.pjsua_call_media_status
 import java.io.File
 import java.util.UUID
 
@@ -19,8 +22,80 @@ object RecordingManager {
     private var recordingCallId: String = ""
     private var recordingRemoteNumber: String = ""
     private var recordingRemoteName: String = ""
+    // The call audio currently feeding the recorder (kept so stop can
+    // disconnect it before the recorder is deleted).
+    private var attachedCallAudio: AudioMedia? = null
+    private var attachedCaptureMedia: AudioMedia? = null
 
     fun isRecordingActive(): Boolean = currentRecorder != null
+
+    /**
+     * Connects live call audio to the recorder. Call this when the
+     * media bridge is (re)built AND when recording starts mid-call.
+     * Both directions are recorded: the remote side (call audio) and
+     * the local microphone (capture device) both transmit into the
+     * recorder, so the WAV holds the whole conversation, not one side.
+     *
+     * This is the fix for "recording does not work": startRecording
+     * only created the file — NOTHING ever transmitted audio into it,
+     * so every recording was silent (a header-only WAV). Idempotent:
+     * attaching the same pair twice is a no-op.
+     */
+    fun attachCallAudio(callAudio: AudioMedia, captureMedia: AudioMedia) {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            if (attachedCallAudio === callAudio && attachedCaptureMedia === captureMedia) return
+            try {
+                callAudio.startTransmit(recorder)
+                captureMedia.startTransmit(recorder)
+                attachedCallAudio = callAudio
+                attachedCaptureMedia = captureMedia
+                Log.i(TAG, "Recorder attached to call audio (both directions)")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to attach recorder to call audio: ${e.message}", e)
+            }
+        }
+    }
+
+    /** Disconnects the call audio from the recorder (before it is deleted). */
+    fun detachCallAudio() {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            try { attachedCallAudio?.stopTransmit(recorder) } catch (_: Throwable) {}
+            try { attachedCaptureMedia?.stopTransmit(recorder) } catch (_: Throwable) {}
+            attachedCallAudio = null
+            attachedCaptureMedia = null
+        }
+    }
+
+    /**
+     * Attaches the recorder to the CURRENT active call — used when the
+     * user taps Record mid-call, after the media bridge was already
+     * built (onCallMediaState will not fire again). Must run on the
+     * PJSIP thread: it reads call media. No-op when there is no active
+     * call or no media yet (the media-state hook attaches then).
+     */
+    fun attachToActiveCall() {
+        val session = SipEngine.activeCall.value ?: return
+        val callIdInt = session.callId.toIntOrNull() ?: return
+        val call = SipEngine.callMap[callIdInt] ?: return
+        val endpoint = SipEngine.endpoint ?: return
+        try {
+            val ci = call.info
+            for (i in 0 until ci.media.size.toInt()) {
+                val mi = ci.media.get(i)
+                if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
+                    mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
+                    val callAudio = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
+                    val capture = endpoint.audDevManager()?.captureDevMedia ?: return
+                    attachCallAudio(callAudio, capture)
+                    return
+                }
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "attachToActiveCall failed: ${e.message}", e)
+        }
+    }
 
     fun startRecording(
         context: Context,
@@ -68,6 +143,10 @@ object RecordingManager {
             val durationSec = if (startTime > 0) ((System.currentTimeMillis() - startTime) / 1000).toInt() else 0
 
             try {
+                // Disconnect the call audio first, then delete the
+                // recorder: deleting while still connected can cut the
+                // WAV header short.
+                detachCallAudio()
                 // AudioMediaRecorder deletion in pjsua2 closes the WAV header and finishes the file
                 recorder.delete()
                 Log.i(TAG, "PJSIP Audio recorder deleted and finalized")

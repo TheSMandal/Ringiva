@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -56,6 +57,17 @@ import com.example.ui.viewmodel.VoiphoneViewModel
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        /**
+         * Set on the intent that opens the app for an incoming call
+         * (the full-screen intent from VoipCallService, and the
+         * answer action). MainActivity turns the screen on and shows
+         * over the lock screen only for these launches — never for a
+         * normal app open.
+         */
+        const val EXTRA_INCOMING_CALL = "from_incoming_call"
+    }
+
     private val viewModel: VoiphoneViewModel by viewModels()
 
     // M8: pending sip: target from an external intent (ACTION_DIAL /
@@ -63,9 +75,46 @@ class MainActivity : ComponentActivity() {
     // the keypad without changing the screen or adding any UI.
     private var pendingSipTarget by mutableStateOf<String?>(null)
 
+    /**
+     * Incoming-call launch: wake the screen and show over the lock
+     * screen, like a native SIM call. A full-screen intent alone does
+     * NOT do this — without these flags the activity is created
+     * behind the keyguard and the user only sees a notification.
+     */
+    private fun applyIncomingCallWindowFlags(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_INCOMING_CALL, false) != true) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Drops the incoming-call window flags once no call is on screen. */
+    private fun clearIncomingCallWindowFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(false)
+            setTurnScreenOn(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyIncomingCallWindowFlags(intent)
         extractSipTarget(intent)?.let { pendingSipTarget = it }
     }
 
@@ -90,6 +139,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        applyIncomingCallWindowFlags(intent)
 
         // M8: a sip: link that launched the app prefills the keypad.
         pendingSipTarget = extractSipTarget(intent)
@@ -116,6 +166,15 @@ class MainActivity : ComponentActivity() {
             val activeCall by viewModel.activeCall.collectAsState()
             val incomingCall by viewModel.incomingCall.collectAsState()
             val activeAccount by viewModel.activeAccount.collectAsState()
+
+            // Once no call is on screen, drop the lock-screen flags
+            // set for the incoming-call launch, so a later normal
+            // use of the app never shows over the lock screen.
+            LaunchedEffect(incomingCall, activeCall) {
+                if (incomingCall == null && activeCall == null) {
+                    clearIncomingCallWindowFlags()
+                }
+            }
 
             var currentScreen by remember { mutableStateOf<NavScreen>(NavScreen.Dial) }
             var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }

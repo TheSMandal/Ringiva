@@ -308,8 +308,16 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
     fun toggleBluetooth() = sipEngine.toggleBluetooth()
     fun toggleHold() = sipEngine.toggleHold()
     fun sendDtmf(digit: Char) = sipEngine.sendDtmf(digit)
-    fun transferCall(targetUri: String, isAttended: Boolean = false) =
-        sipEngine.transferCall(targetUri, isAttended)
+    // transferCall blocks on the PJSIP worker thread
+    // (runOnPjsipThreadAndWait, up to 10 s) — calling it on the main
+    // thread froze the UI, the same pattern as the makeCall tab-freeze
+    // fixed in v1.1.2. Route it through Dispatchers.IO like makeCall;
+    // the transfer result is already surfaced via lastCallError.
+    fun transferCall(targetUri: String, isAttended: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sipEngine.transferCall(targetUri, isAttended)
+        }
+    }
 
     val currentAudioRoute: StateFlow<com.example.audio.AudioDeviceRoute> = audioRoute.currentRoute
     val availableAudioRoutes: StateFlow<List<com.example.audio.AudioDeviceRoute>> = audioRoute.availableRoutes

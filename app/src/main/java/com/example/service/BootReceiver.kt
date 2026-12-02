@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import com.example.sip.NetworkMonitoringManager
 import com.example.sip.SipEngine
+import com.example.service.SipKeepAliveService
 import com.example.telecom.TelecomManagerHelper
 
 /**
@@ -42,6 +43,17 @@ class BootReceiver : BroadcastReceiver() {
             NetworkMonitoringManager.getInstance(appContext).startMonitoring()
         } catch (t: Throwable) {
             Log.w("BootReceiver", "NetworkMonitoringManager start caught: ${t.message}")
+        }
+        try {
+            // Hold the process open after boot so the re-registered
+            // accounts keep receiving incoming calls. Best-effort:
+            // on Android 12+ the OS can refuse a foreground-service
+            // start from the background; the engine is still
+            // re-registered above, and the service starts on the next
+            // app launch.
+            SipKeepAliveService.start(appContext)
+        } catch (t: Throwable) {
+            Log.w("BootReceiver", "SipKeepAliveService start caught: ${t.message}")
         }
     }
 }

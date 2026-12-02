@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -28,6 +29,22 @@ class VoipCallService : Service() {
     private lateinit var ringtonePlayer: RingtonePlayer
     private lateinit var audioRouteManager: AudioRouteManager
     private var hasCallStarted = false
+
+    // Call id the full-screen incoming UI was already launched for, so
+    // the incoming collector and the ACTION_INCOMING_CALL start do not
+    // launch MainActivity twice for the same call. Reset when the call
+    // ends (see observeCallStates / finishService).
+    private var fullScreenLaunchedForCallId: String? = null
+
+    // Call id call audio was already set up for. The active-call
+    // collector below re-fires on EVERY _activeCall emission — and the
+    // call timer updates the session once a second — so without this
+    // guard startCallAudio() ran every second and forced the EARPIECE
+    // route, switching a speaker the user had turned on straight back
+    // off within a second (while the button still showed speaker on).
+    // That is why the loudspeaker never sounded loud: the audio was
+    // on the earpiece, not the speaker.
+    private var audioStartedForCallId: String? = null
 
     companion object {
         private const val TAG = "VoipCallService"
@@ -144,6 +161,37 @@ class VoipCallService : Service() {
         }
     }
 
+    /**
+     * ALWAYS-full-screen incoming call (user's final rule, 2026-12-02):
+     * when a call arrives, the call screen must cover the whole display
+     * in EVERY state — locked, idle, or while the user is inside
+     * another app. No small banner/pop-up, ever.
+     *
+     * A full-screen intent alone cannot do this: when the phone is
+     * unlocked and in use, Android shows it as a heads-up banner
+     * instead of taking over the screen. So, when the user has granted
+     * "Display over other apps", launch MainActivity directly from
+     * this service — that permission is the OS's exemption from the
+     * background-activity-start block. Without it, the notification's
+     * full-screen intent is the fallback (full-screen when locked,
+     * banner when in use) and the Reliable Incoming Calls center tells
+     * the user to grant it. No-op when already launched for this call.
+     */
+    private fun launchFullScreenIncomingCall(callId: String) {
+        if (fullScreenLaunchedForCallId == callId) return
+        fullScreenLaunchedForCallId = callId
+        if (!Settings.canDrawOverlays(this)) return
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_INCOMING_CALL, true)
+            }
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Direct full-screen launch failed: ${t.message}")
+        }
+    }
+
     private fun observeCallStates() {
         serviceScope.launch {
             sipEngine.incomingCall.collectLatest { incoming ->
@@ -152,8 +200,10 @@ class VoipCallService : Service() {
                     ringtonePlayer.startRinging()
                     val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
                     safeStartForeground(notif, true)
+                    launchFullScreenIncomingCall(incoming.callId)
                 } else {
                     ringtonePlayer.stopRinging()
+                    fullScreenLaunchedForCallId = null
                     if (hasCallStarted && sipEngine.activeCall.value == null) {
                         finishService()
                     }
@@ -166,7 +216,11 @@ class VoipCallService : Service() {
                 if (active != null) {
                     hasCallStarted = true
                     ringtonePlayer.stopRinging()
-                    if (active.state == CallState.CONNECTED) {
+                    // Once per call only (see audioStartedForCallId):
+                    // the timer re-emits this flow every second, and
+                    // startCallAudio() must not re-run on every tick.
+                    if (active.state == CallState.CONNECTED && audioStartedForCallId != active.callId) {
+                        audioStartedForCallId = active.callId
                         audioRouteManager.startCallAudio()
                     }
                     val notif = buildActiveCallNotification(
@@ -177,6 +231,7 @@ class VoipCallService : Service() {
                     )
                     safeStartForeground(notif, true)
                 } else if (hasCallStarted && sipEngine.incomingCall.value == null) {
+                    audioStartedForCallId = null
                     finishService()
                 }
             }
@@ -184,6 +239,8 @@ class VoipCallService : Service() {
     }
 
     private fun finishService() {
+        audioStartedForCallId = null
+        fullScreenLaunchedForCallId = null
         audioRouteManager.stopCallAudio()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -206,12 +263,23 @@ class VoipCallService : Service() {
                 val name = intent.getStringExtra("name") ?: "VoIP Caller"
                 val notif = buildIncomingCallNotification(name, number)
                 safeStartForeground(notif, true)
+                // Same direct launch as the incoming collector (guarded
+                // by call id, so the two paths never double-launch).
+                // The session may not be set yet when the service is
+                // started; fall back to the number as the guard key.
+                launchFullScreenIncomingCall(
+                    sipEngine.incomingCall.value?.callId ?: "number:$number"
+                )
             }
             ACTION_ANSWER -> {
                 sipEngine.answerIncomingCall()
                 val launchIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     putExtra("from_call_answer", true)
+                    // Answered from the notification while the phone
+                    // may be locked: let MainActivity show over the
+                    // lock screen (same flag as the full-screen intent).
+                    putExtra(MainActivity.EXTRA_INCOMING_CALL, true)
                 }
                 startActivity(launchIntent)
             }
@@ -237,9 +305,17 @@ class VoipCallService : Service() {
     private fun buildIncomingCallNotification(name: String, number: String): Notification {
         val fullScreenIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            // Lets MainActivity turn the screen on and show over the
+            // lock screen — without this the activity stays behind the
+            // keyguard and the user only gets a small notification.
+            putExtra(MainActivity.EXTRA_INCOMING_CALL, true)
         }
+        // Request code 10, distinct from the active-call notification's
+        // open intent (code 0): same component + FLAG_UPDATE_CURRENT
+        // would otherwise let the two PendingIntents overwrite each
+        // other and drop this extra.
         val fullScreenPending = PendingIntent.getActivity(
-            this, 0, fullScreenIntent,
+            this, 10, fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -269,6 +345,7 @@ class VoipCallService : Service() {
             .setContentText(displayText)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setFullScreenIntent(fullScreenPending, true)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)

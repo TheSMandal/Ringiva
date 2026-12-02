@@ -160,8 +160,16 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                 try { proximityWakeLock?.acquire(10 * 60 * 1000L) } catch (_: Exception) {}
             }
             updateAvailableRoutes()
-            // If Bluetooth is connected at start of call, prefer Bluetooth
-            if (_isBluetoothConnected.value) {
+            // Do NOT clobber a route the user already chose (e.g. the
+            // speaker, turned on while the phone was still ringing):
+            // the AudioManager device state is the truth. Before this,
+            // startCallAudio() always forced EARPIECE here, so a
+            // speaker switched on during ringing was lost the moment
+            // the call connected. Only apply the default (Bluetooth
+            // if connected, else earpiece) when nothing was chosen.
+            if (audioManager.isSpeakerphoneOn) {
+                _currentRoute.value = AudioDeviceRoute.SPEAKERPHONE
+            } else if (_isBluetoothConnected.value) {
                 setRoute(AudioDeviceRoute.BLUETOOTH)
             } else {
                 setRoute(AudioDeviceRoute.EARPIECE)

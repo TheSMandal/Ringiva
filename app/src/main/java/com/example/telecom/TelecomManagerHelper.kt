@@ -56,6 +56,24 @@ object TelecomManagerHelper {
         }
     }
 
+    /**
+     * Real state for the Reliable Incoming Calls center: is our
+     * self-managed phone account actually registered with Telecom
+     * (and enabled)? False when registerPhoneAccount never ran, was
+     * unregistered, or the user disabled the account in Settings.
+     */
+    fun isPhoneAccountRegistered(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                ?: return false
+            val account = telecomManager.getPhoneAccount(getPhoneAccountHandle(context))
+            account != null && account.isEnabled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun reportIncomingCall(context: Context, number: String, name: String, callId: Int = -1) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {

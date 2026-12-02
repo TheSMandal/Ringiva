@@ -318,6 +318,18 @@ class SipCallDelegate(
                         // Apply software/hardware gain
                         callAudio.adjustTxLevel(SipAudioController.MIC_GAIN_REAL)
 
+                        // If the user already tapped Record, feed the
+                        // live audio into the recorder now that the
+                        // bridge exists. Without this the recorder sat
+                        // on an empty file: startRecording creates it,
+                        // but nothing ever transmitted into it.
+                        if (RecordingManager.isRecordingActive()) {
+                            RecordingManager.attachCallAudio(
+                                callAudio,
+                                adm.captureDevMedia
+                            )
+                        }
+
                         log("Audio media connected bidirectional for call $callIdEffective", false)
                     }
                 }

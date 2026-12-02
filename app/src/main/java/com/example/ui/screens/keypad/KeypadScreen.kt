@@ -1,5 +1,8 @@
 package com.example.ui.screens.keypad
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -7,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,6 +18,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
@@ -25,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
@@ -53,10 +60,6 @@ import com.example.ui.components.VivoTileDotRadiusDp
 import com.example.ui.screens.contacts.AddEditContactDialog
 import com.example.ui.screens.recents.CallDetailDialog
 import com.example.ui.theme.SteelBorder
-import com.example.ui.theme.VivoBackspaceBgDark
-import com.example.ui.theme.VivoBackspaceBgLight
-import com.example.ui.theme.VivoBackspaceXDark
-import com.example.ui.theme.VivoBackspaceXLight
 import com.example.ui.theme.VivoCallGreen
 import com.example.ui.theme.VivoChevronBgDark
 import com.example.ui.theme.VivoChevronBgLight
@@ -103,10 +106,31 @@ fun KeypadScreen(
     var contactToSaveFromKeypad by remember { mutableStateOf<ContactEntity?>(null) }
     var contactToSaveFromRecents by remember { mutableStateOf<ContactEntity?>(null) }
 
+    // Copy-paste in the dial pad: clipboard access + the long-press menu
+    // state + the number read from the clipboard (null = no number there).
+    val clipboardManager = remember(context) {
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    }
+    var showNumberMenu by remember { mutableStateOf(false) }
+    var clipboardNumber by remember { mutableStateOf<String?>(null) }
+
     // If user begins typing digits, automatically ensure dialpad is visible
     LaunchedEffect(enteredNumber) {
         if (enteredNumber.isNotEmpty()) {
             isKeypadVisible = true
+        }
+    }
+
+    // Paste affordance: whenever the dial field is empty (including when
+    // the screen first opens), check the clipboard for a number so the
+    // Paste chip can show. When a number is dialled the chip hides.
+    // (Android 12+ shows a system toast when the clipboard is read —
+    // that is the OS telling the user, not an app bug.)
+    LaunchedEffect(enteredNumber.isEmpty()) {
+        clipboardNumber = if (enteredNumber.isEmpty()) {
+            readClipboardNumber(clipboardManager)
+        } else {
+            null
         }
     }
 
@@ -300,15 +324,120 @@ fun KeypadScreen(
                                 }
                             }
 
-                            Text(
-                                text = enteredNumber,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 34.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            // Long-press the number for Copy / Paste.
+                            // (The field only shows while a number is
+                            // dialled; when it is empty the Paste chip
+                            // below covers it.)
+                            Box(
+                                modifier = Modifier.combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        clipboardNumber =
+                                            readClipboardNumber(clipboardManager)
+                                        showNumberMenu = true
+                                    }
+                                ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = enteredNumber,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 34.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                DropdownMenu(
+                                    expanded = showNumberMenu,
+                                    onDismissRequest = { showNumberMenu = false }
+                                ) {
+                                    // Paste replaces the dialled number
+                                    // with the clipboard number (sanitised:
+                                    // spaces, dashes and brackets stripped,
+                                    // '+' and digits kept). Disabled when
+                                    // the clipboard holds no number.
+                                    DropdownMenuItem(
+                                        text = { Text("Paste") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.ContentPaste,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showNumberMenu = false
+                                            clipboardNumber?.let {
+                                                viewModel.setEnteredNumber(it)
+                                            }
+                                        },
+                                        enabled = clipboardNumber != null
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.ContentCopy,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showNumberMenu = false
+                                            clipboardManager.setPrimaryClip(
+                                                ClipData.newPlainText(
+                                                    "number",
+                                                    enteredNumber
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Paste chip: when the dial field is empty and the
+                    // clipboard holds a number, offer one-tap paste so
+                    // the user does not have to long-press. Tapping it
+                    // fills the field (replacing — the field is empty).
+                    // Only shown when there is actually a number in the
+                    // clipboard. Theme-adaptive (surfaceVariant), so it
+                    // works in dark and light modes.
+                    if (enteredNumber.isEmpty() && clipboardNumber != null) {
+                        val numberToPaste = clipboardNumber!!
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .padding(top = 8.dp, bottom = 2.dp)
+                                .clickable {
+                                    viewModel.setEnteredNumber(numberToPaste)
+                                }
+                                .testTag("dialer_paste_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(
+                                    horizontal = 12.dp,
+                                    vertical = 7.dp
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentPaste,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Paste $numberToPaste",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -418,14 +547,16 @@ fun KeypadScreen(
                                     }
                                 }
 
-                                // Right: borderless backspace TAG
-                                // (left-pointing tag with an X), 30x23dp
-                                // canvas rendering ~30x22.5dp. v1.1.4 used
-                                // 29x17dp — too short, so on the phone it
-                                // looked like a tiny dark blob. Vivo's tag
-                                // measures 72x54px (PIL row-profile of the
-                                // Vivo screenshots); the X is 23x23px
-                                // centred in the tag body. Tap =
+                                // Right: backspace GLYPH — outline-only
+                                // tag + X, NO fill, 30x19dp. Colours per
+                                // the user's rule: WHITE in dark mode,
+                                // BLACK in light mode — the same colour
+                                // as the keypad digits (onSurface). The
+                                // v1.1.4 filled olive/cream tag rendered
+                                // as a tiny dark blob on the phone; the
+                                // outline glyph matches the preview
+                                // exactly (70x48 viewBox, notch at 31%,
+                                // X slightly bolder than Vivo). Tap =
                                 // deleteDigit, long-press = clearNumber.
                                 Box(
                                     modifier = Modifier
@@ -439,47 +570,42 @@ fun KeypadScreen(
                                         .testTag("dialer_backspace_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Canvas(modifier = Modifier.size(width = 30.dp, height = 23.dp)) {
-                                        // Tag path in its 72x54 viewBox
-                                        // (traced from Vivo screenshots:
-                                        // notch tip at left mid-height,
-                                        // body with small corner radii),
-                                        // uniformly scaled to 30x22.5dp so
-                                        // the shape is not distorted.
-                                        val scale = 30f / 72f
-                                        val offsetYPx = ((23f - 54f * scale) / 2f).dp.toPx()
+                                    val glyphColor = MaterialTheme.colorScheme.onSurface
+                                    Canvas(modifier = Modifier.size(width = 30.dp, height = 19.dp)) {
+                                        // Exact copy of the preview SVG
+                                        // (voiphone-20-v15.html): 70x48
+                                        // viewBox rendered at 30x19, so the
+                                        // scale is non-uniform exactly like
+                                        // the SVG width/height attributes.
                                         withTransform({
-                                            translate(left = 0f, top = offsetYPx)
-                                            scale(scaleX = scale, scaleY = scale)
+                                            scale(scaleX = 30f / 70f, scaleY = 19f / 48f)
                                         }) {
-                                            val tagPath = Path().apply {
-                                                moveTo(0f, 27f)
-                                                lineTo(19f, 8f)
-                                                quadraticBezierTo(20f, 3f, 25f, 3f)
-                                                lineTo(66f, 3f)
-                                                quadraticBezierTo(71f, 3f, 71f, 8f)
-                                                lineTo(71f, 46f)
-                                                quadraticBezierTo(71f, 51f, 66f, 51f)
-                                                lineTo(25f, 51f)
-                                                quadraticBezierTo(20f, 51f, 19f, 46f)
+                                            val tagOutline = Path().apply {
+                                                moveTo(0f, 24f)
+                                                lineTo(22f, 1f)
+                                                quadraticBezierTo(23f, 0f, 26f, 0f)
+                                                lineTo(64f, 0f)
+                                                quadraticBezierTo(70f, 0f, 70f, 6f)
+                                                lineTo(70f, 42f)
+                                                quadraticBezierTo(70f, 48f, 64f, 48f)
+                                                lineTo(26f, 48f)
+                                                quadraticBezierTo(23f, 48f, 22f, 47f)
                                                 close()
                                             }
                                             drawPath(
-                                                tagPath,
-                                                color = if (isDarkTheme) VivoBackspaceBgDark else VivoBackspaceBgLight
+                                                tagOutline,
+                                                color = glyphColor,
+                                                style = Stroke(width = 4.5f, join = StrokeJoin.Round)
                                             )
-                                            // X: 23x23px, centred in the
-                                            // tag body (measured x 31-54,
-                                            // y 17-40 in the 72x54 box).
                                             val xPath = Path().apply {
-                                                moveTo(31f, 17f)
-                                                lineTo(54f, 40f)
-                                                moveTo(54f, 17f)
-                                                lineTo(31f, 40f)
+                                                moveTo(30f, 11f)
+                                                lineTo(53f, 35f)
+                                                moveTo(53f, 11f)
+                                                lineTo(30f, 35f)
                                             }
                                             drawPath(
                                                 xPath,
-                                                color = if (isDarkTheme) VivoBackspaceXDark else VivoBackspaceXLight,
+                                                color = glyphColor,
                                                 style = Stroke(width = 5f, cap = StrokeCap.Round)
                                             )
                                         }

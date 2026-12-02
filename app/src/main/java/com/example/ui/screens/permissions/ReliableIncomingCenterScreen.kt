@@ -1,5 +1,6 @@
 package com.example.ui.screens.permissions
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -25,7 +26,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import com.example.service.SipKeepAliveService
 import com.example.sip.NetworkMonitoringManager
+import com.example.telecom.TelecomManagerHelper
 import com.example.ui.components.SettingsIconCircle
 import com.example.ui.theme.SteelGreenDark
 import com.example.ui.theme.SteelGreenTint
@@ -56,6 +62,21 @@ fun ReliableIncomingCenterScreen(
     val networkStatus by NetworkMonitoringManager.getInstance(context).networkStatus.collectAsState()
     val isNetworkOnline by NetworkMonitoringManager.getInstance(context).isNetworkAvailable.collectAsState()
 
+    // Re-check every real permission state when the user comes back
+    // from a Settings screen: without this the rows keep showing the
+    // values from when the screen was first opened, even after the
+    // user flips a switch. Reading refreshTick in the remember() keys
+    // below is what re-runs the checks.
+    var refreshTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     // 1. Notification Permission Check
     val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.checkSelfPermission(
@@ -75,6 +96,42 @@ fun ReliableIncomingCenterScreen(
 
     // 4. SIP Registration Check
     val isSipRegistered = activeAccount?.status == "Registered"
+
+    // 5. Full-screen intent permission (Android 14+). Before 14 this
+    // is granted at install time; on 14+ the user must switch it on
+    // in Settings, or an incoming call only shows as a small
+    // notification instead of filling the screen like a SIM call.
+    // Never hardcode this to true — NotificationManager is the only
+    // source of truth.
+    val hasFullScreenIntent = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+    }
+
+    // 6. Telecom phone account: is our self-managed account actually
+    // registered (and enabled) with the system Telecom service?
+    val isTelecomAccountOk = remember(refreshTick) {
+        TelecomManagerHelper.isPhoneAccountRegistered(context)
+    }
+
+    // 7. Background keep-alive service: is the foreground service
+    // that holds the SIP stack open actually running in this process?
+    val isKeepAliveRunning = remember(refreshTick) {
+        SipKeepAliveService.isRunning
+    }
+
+    // 8. Display over other apps (SYSTEM_ALERT_WINDOW). The user's
+    // rule is ALWAYS full-screen — even while inside another app.
+    // A full-screen intent alone cannot do that: unlocked and in use,
+    // Android shows only a small banner. Only this permission lets
+    // VoipCallService open the call screen directly over any app.
+    val canDrawOverlays = remember(refreshTick) {
+        Settings.canDrawOverlays(context)
+    }
 
     // Detect Manufacturer Restrictions
     val manufacturer = Build.MANUFACTURER.lowercase()
@@ -173,12 +230,79 @@ fun ReliableIncomingCenterScreen(
             fixAction = null
         ),
         ReliableStatusItem(
-            title = "Full-Screen Notification & Telecom",
-            description = "Shows incoming call display over lock-screen and routes to Bluetooth car audio.",
+            title = "Full-Screen Incoming Call",
+            description = "Android 14 and newer needs this switched on in Settings, or an incoming call only shows as a small notification instead of filling the screen like a SIM call.",
             icon = Icons.Default.PhoneInTalk,
-            isOk = true,
-            failureReason = null,
-            fixAction = null
+            isOk = hasFullScreenIntent,
+            failureReason = "Full-screen calls are not allowed — open Settings and switch it on",
+            fixAction = {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                        context.startActivity(intent)
+                    } else {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                        context.startActivity(intent)
+                    }
+                } catch (_: Exception) {
+                    // Fall back to the app's Settings page if the
+                    // special-access screen is missing on this device.
+                    try {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {}
+                }
+            }
+        ),
+        ReliableStatusItem(
+            title = "Telecom Phone Account",
+            description = "VoiPhone's calling account must be registered with the system so incoming calls are routed to the app.",
+            icon = Icons.Default.PhoneAndroid,
+            isOk = isTelecomAccountOk,
+            failureReason = "Calling account is not registered with the system",
+            fixAction = {
+                TelecomManagerHelper.registerPhoneAccount(context)
+            }
+        ),
+        ReliableStatusItem(
+            title = "Background Call Service",
+            description = "Keeps the app running in the background so incoming calls arrive even when VoiPhone is closed.",
+            icon = Icons.Default.PlayCircle,
+            isOk = isKeepAliveRunning,
+            failureReason = "Background service is not running — incoming calls may be missed",
+            fixAction = {
+                SipKeepAliveService.start(context)
+            }
+        ),
+        ReliableStatusItem(
+            title = "Display Over Other Apps",
+            description = "Lets an incoming call fill the whole screen even while you are using another app. Without it, a call that arrives while you are in another app only shows as a small banner at the top.",
+            icon = Icons.Default.Fullscreen,
+            isOk = canDrawOverlays,
+            failureReason = "Not allowed — calls will not fill the screen while you are in another app",
+            fixAction = {
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    // Fall back to the app's Settings page if the
+                    // overlay screen is missing on this device.
+                    try {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {}
+                }
+            }
         )
     )
 

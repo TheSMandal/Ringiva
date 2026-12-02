@@ -33,6 +33,11 @@ object SipAudioController {
                         SipLogger.log(TAG, "Mute set to $muted for call $callIdInt")
                     } catch (e: Throwable) {
                         SipLogger.log(TAG, "setMute failed: ${e.message}", true)
+                        // The button already showed the new state
+                        // (optimistic update in SipEngine.toggleMute) —
+                        // put it back so the UI never claims a mute
+                        // that did not happen.
+                        SipEngine.updateActiveCallSession { it.copy(isMuted = !muted) }
                     }
                 }
             }
@@ -76,6 +81,8 @@ object SipAudioController {
                         SipLogger.log(TAG, "Hold set to $hold for call $callIdInt")
                     } catch (e: Throwable) {
                         SipLogger.log(TAG, "setHold failed: ${e.message}", true)
+                        // Revert the optimistic update, same as setMute.
+                        SipEngine.updateActiveCallSession { it.copy(isOnHold = !hold) }
                     }
                 }
             }

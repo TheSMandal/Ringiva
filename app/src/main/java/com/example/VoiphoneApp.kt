@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.util.Log
 import com.example.data.VoiphoneDatabase
+import com.example.service.SipKeepAliveService
 import com.example.sip.NetworkMonitoringManager
 import com.example.sip.SipEngine
 import com.example.sip.SipLogger
@@ -44,6 +45,17 @@ class VoiphoneApp : Application() {
             SipEngine.init(this)
         } catch (t: Throwable) {
             Log.e("VoiphoneApp", "SipEngine.init caught: ${t.message}", t)
+        }
+
+        // Keep the process alive in the background so an incoming SIP
+        // call can reach the phone after the user leaves the app.
+        // Best-effort: on Android 12+ a background start can be
+        // refused by the OS; SipKeepAliveService.start() catches that
+        // and the service starts on the next foreground launch.
+        try {
+            SipKeepAliveService.start(this)
+        } catch (t: Throwable) {
+            Log.w("VoiphoneApp", "SipKeepAliveService start caught: ${t.message}")
         }
 
         try {

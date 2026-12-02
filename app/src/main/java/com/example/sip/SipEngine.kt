@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.telecom.DisconnectCause
 import android.util.Log
 import com.example.BuildConfig
 import com.example.DeveloperConfig
@@ -15,6 +16,7 @@ import com.example.data.VoiphoneDatabase
 import com.example.data.entity.CallRecordEntity
 import com.example.data.entity.SipAccountEntity
 import com.example.data.security.KeystoreHelper
+import com.example.service.VoipConnectionService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -655,6 +657,13 @@ object SipEngine {
                         _activeCall.value = connectedSession
                         _incomingCall.value = null
                         startCallTimer()
+                        // The user may have answered from the in-app
+                        // screen, which bypasses the Telecom
+                        // Connection — tell Telecom the call is now
+                        // active so the system stops showing it as
+                        // ringing. No-op when answered from the
+                        // system UI (already active there).
+                        VoipConnectionService.markConnectionActive(callIdInt)
                     }
                     audioRouter?.routeAudioToDefault()
                 } catch (e: Throwable) {
@@ -718,6 +727,10 @@ object SipEngine {
             }
             Handler(Looper.getMainLooper()).post {
                 _incomingCall.value = null
+                // Decline from the in-app screen bypasses the Telecom
+                // Connection — drop the system-side connection too,
+                // or it keeps showing a ringing call.
+                VoipConnectionService.disconnectConnection(callIdInt, DisconnectCause.REJECTED)
             }
         }
     }
@@ -743,17 +756,26 @@ object SipEngine {
             if (::appContext.isInitialized && RecordingManager.isRecordingActive()) {
                 RecordingManager.stopRecording(appContext)
             }
-            Handler(Looper.getMainLooper()).postDelayed({
-                _activeCall.value = null
-                _incomingCall.value = null
-            }, 600L)
             audioRouter?.restoreAudio()
         }
+        // Dismiss the call screen IMMEDIATELY: the hangup is already
+        // queued on the PJSIP thread above. Waiting 600 ms here made
+        // the End button look late — the screen lingered after the
+        // tap. History is safe: lastActiveSessionForHistory is set
+        // above, and onCallDisconnectedInternal records from it.
+        _activeCall.value = null
+        _incomingCall.value = null
     }
 
     fun toggleMute(): Boolean {
         val current = _activeCall.value?.isMuted ?: false
         val newMute = !current
+        // Optimistic UI: show the new state on this tap, immediately.
+        // Before this, the button only changed colour after the PJSIP
+        // round-trip (call.info + adjustTxLevel on the worker thread),
+        // so the tap looked late. The engine confirms it below, and
+        // SipAudioController reverts this if the engine call fails.
+        updateActiveCallSession { it.copy(isMuted = newMute) }
         SipAudioController.setMute(newMute)
         return newMute
     }
@@ -768,6 +790,10 @@ object SipEngine {
     fun toggleHold(): Boolean {
         val current = _activeCall.value?.isOnHold ?: false
         val newHold = !current
+        // Optimistic UI, same as toggleMute: the button shows the new
+        // state on the tap, and SipAudioController reverts it if the
+        // engine call fails.
+        updateActiveCallSession { it.copy(isOnHold = newHold) }
         SipAudioController.setHold(newHold)
         return newHold
     }
@@ -835,6 +861,18 @@ object SipEngine {
                 active.remoteName
             )
             val success = recorder != null
+            if (success) {
+                // The media bridge was built when the call connected —
+                // before the user tapped Record — so connect the
+                // recorder to the live call now (onCallMediaState will
+                // not fire again). Runs on the PJSIP thread: it reads
+                // call media. If the media is not up yet, the
+                // media-state hook attaches when it connects.
+                runOnPjsipThread {
+                    registerCurrentThreadEx()
+                    RecordingManager.attachToActiveCall()
+                }
+            }
             updateActiveCallSession { it.copy(isRecording = success) }
             success
         } else {
@@ -872,6 +910,19 @@ object SipEngine {
         audioRouter?.restoreAudio()
 
         val session = _activeCall.value ?: _incomingCall.value ?: lastActiveSessionForHistory
+        // The SIP call ended without the Telecom Connection being
+        // told — e.g. the caller hung up while still ringing, or the
+        // user answered/declined from the in-app screen. Drop the
+        // system-side connection too, or the system keeps a stale
+        // ringing/ongoing call. No-op when no connection exists
+        // (outgoing calls are driven by VoipConnectionService's own
+        // tracker, and onDisconnect already removed its connection).
+        val disconnectCause = if (session?.isIncoming == true && session.state == CallState.INCOMING) {
+            DisconnectCause.MISSED
+        } else {
+            DisconnectCause.REMOTE
+        }
+        VoipConnectionService.disconnectConnection(callId, disconnectCause)
         if (session != null) {
             val key = "${session.callId}-${session.startTimeMs}"
             if (recordedCallHistoryKeys.add(key)) {

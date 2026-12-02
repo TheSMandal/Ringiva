@@ -25,6 +25,41 @@ class VoipConnectionService : ConnectionService() {
 
         fun getConnection(callId: Int): VoipConnection? = connections[callId]
 
+        /**
+         * Incoming-call sync: when the user answers from the in-app
+         * IncomingCallScreen, the SIP engine answers directly and
+         * never goes through this Connection — so the Telecom
+         * connection must be driven here, or the system keeps
+         * showing a ringing call after the user has already answered
+         * in the app. Touches only the Connection object; never
+         * calls back into the engine, so there is no answer loop.
+         */
+        fun markConnectionActive(callId: Int) {
+            connections[callId]?.let { conn ->
+                try { conn.setActive() } catch (_: Throwable) {}
+            }
+        }
+
+        /**
+         * Same sync for a call that ended without the Telecom
+         * Connection being told: remote hangup while still ringing,
+         * or decline from the in-app screen. Removes the connection
+         * from the map first, so a second disconnect (e.g. from
+         * VoipConnection.onDisconnect or the outgoing-call tracker)
+         * is a no-op. No-op when no Telecom connection exists for
+         * this call.
+         */
+        fun disconnectConnection(
+            callId: Int,
+            cause: Int = DisconnectCause.REJECTED
+        ) {
+            val conn = connections.remove(callId) ?: return
+            try {
+                conn.setDisconnected(DisconnectCause(cause))
+                conn.destroy()
+            } catch (_: Throwable) {}
+        }
+
         fun disconnectCall(callId: Int) {
             connections[callId]?.let { conn ->
                 try {
