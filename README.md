@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.10-22c55e.svg" alt="Version 1.1.10" />
+  <img src="https://img.shields.io/badge/version-1.1.11-22c55e.svg" alt="Version 1.1.11" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.11](#whats-new-in-1111)
 - [What's new in 1.1.10](#whats-new-in-1110)
 - [What's new in 1.1.9](#whats-new-in-119)
 - [What's new in 1.1.8](#whats-new-in-118)
@@ -55,6 +56,16 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.11
+
+- **Recents text slightly smaller** — v1.1.10 made the Recents number/name
+  20sp, which turned out a touch too big on the phone. It is now 17sp —
+  still clearly bigger than the old 14sp, just not as large as 20sp. The
+  second line and the time go with it (14sp → 13sp). The direction arrow
+  (20sp), the All/Missed toggle, the "West Bengal, India" state line and
+  the Contacts sizes are unchanged. Both the dial-tab recents and the
+  full Recents screen are updated.
 
 ## What's new in 1.1.10
 
@@ -258,16 +269,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/VoiPhone/releases).
-2. Open the latest release (for example `v1.1.10`).
+2. Open the latest release (for example `v1.1.11`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `VoiPhone-1.1.10-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `VoiPhone-1.1.10-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `VoiPhone-1.1.10-x86_64.apk` — 64-bit Intel phones/tablets
-   - `VoiPhone-1.1.10-x86.apk` — 32-bit Intel phones/tablets
-   - `VoiPhone-1.1.10-universal.apk` — all CPUs in one file
+   - `VoiPhone-1.1.11-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `VoiPhone-1.1.11-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `VoiPhone-1.1.11-x86_64.apk` — 64-bit Intel phones/tablets
+   - `VoiPhone-1.1.11-x86.apk` — 32-bit Intel phones/tablets
+   - `VoiPhone-1.1.11-universal.apk` — all CPUs in one file
 
 > If you installed the earlier **v1.1** release, **uninstall it first**:
 > v1.1 was signed with a debug certificate and later versions use the real
@@ -376,7 +387,7 @@ excludes `*.jks` and `local.properties`.
 **App details**
 
 - **Package:** `com.aistudio.voiphone.kxmpzq`
-- **Version:** 1.1.10 (`versionCode` 12)
+- **Version:** 1.1.11 (`versionCode` 13)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

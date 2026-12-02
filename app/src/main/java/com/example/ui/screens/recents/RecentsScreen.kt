@@ -209,7 +209,8 @@ fun CallHistoryItem(
     // instead. Unsaved: ONLY the +91 number. Saved: name (+ number is
     // shown on the Dial tab's row, not here). v1.1.10: same Vivo-like
     // sizes as the Dial-tab row (name 20sp, time 14sp, bigger icon)
-    // plus the state line under unsaved numbers.
+    // plus the state line under unsaved numbers. v1.1.11: 20sp was a
+    // touch too big on the user's phone, so name 17sp, time 13sp.
     val display = remember(call) {
         com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri)
     }
@@ -280,14 +281,14 @@ fun CallHistoryItem(
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontSize = 20.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isMissedOrRejected) VoiphoneCallRed else MaterialTheme.colorScheme.onSurface
                     )
                     if (stateLine != null) {
                         Text(
                             text = stateLine,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -298,7 +299,7 @@ fun CallHistoryItem(
                         Text(
                             text = timeStr,
                             style = MaterialTheme.typography.bodySmall,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text("•", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

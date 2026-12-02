@@ -822,8 +822,8 @@ private fun badgeForCall(call: CallRecordEntity): String? {
 /**
  * Vivo stock Recent row: 75dp flat row with a divider under it. Direction
  * arrow at left (incoming ↙ green, outgoing ↗ muted, missed ↘ red, 20sp
- * in a 28dp box), name 20sp semibold (missed = red), number/state + HD
- * badge below at 14sp, time/date right 14sp muted, 21dp circle chevron
+ * in a 28dp box), name 17sp semibold (missed = red), number/state + HD
+ * badge below at 13sp, time/date right 13sp muted, 21dp circle chevron
  * "›" opening the detail dialog. Unsaved callers show the telecom
  * circle under the number ("West Bengal, India") when the series maps
  * to one unambiguous circle; unknown series show no second line.
@@ -904,7 +904,7 @@ fun RecentCallRow(
             ) {
                 Text(
                     text = display.name,
-                    fontSize = 20.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = titleColor,
                     maxLines = 1,
@@ -941,7 +941,7 @@ fun RecentCallRow(
                         if (display.number.isNotBlank()) {
                             Text(
                                 text = display.number,
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -949,7 +949,7 @@ fun RecentCallRow(
                         } else if (stateLine != null) {
                             Text(
                                 text = stateLine,
-                                fontSize = 14.sp,
+                                fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -961,7 +961,7 @@ fun RecentCallRow(
 
             Text(
                 text = timeStr,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
