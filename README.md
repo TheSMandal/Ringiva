@@ -167,13 +167,14 @@ excludes `*.jks` and `local.properties`.
   PJSIP (`pjsua2`) for the SIP engine
 - **Design by:** Samim Mandal
 
-## Built on IPDial
+## Built on DialDuo
 
-VoiPhone's SIP approach is informed by
-[IPDial](https://github.com/nazimunaeem/IPDial) — the open-source SIP client
-for Android by **Nazim U. Naeem**. A reference copy of the IPDial project is
-kept in this repository under `.ipdial_ref/` (it is reference material only;
-the VoiPhone app itself lives in `app/`).
+VoiPhone's SIP engine is based on
+[DialDuo](https://github.com/nazimunaeem/DialDuo) — the open-source Dialer +
+SIP Calling Client for Android by **Nazim U. Naeem** (the continuation of his
+[IPDial](https://github.com/nazimunaeem/IPDial) project). A reference copy of
+the IPDial project is kept in this repository under `.ipdial_ref/` (it is
+reference material only; the VoiPhone app itself lives in `app/`).
 
 ## Contributing & issues
 
@@ -184,5 +185,10 @@ are welcome.
 
 ## License
 
-No license file is present in this repository yet — the code is published here
-for viewing and testing. Check back for license terms before reusing it.
+VoiPhone is licensed under the **GNU General Public License v3.0 (GPL-3.0)** —
+the same license as the [DialDuo](https://github.com/nazimunaeem/DialDuo)
+engine it is built on. You are free to use, study, share and modify it under
+the terms of that license; if you distribute a modified version, you must
+share your source code under the same license. Read the full license text at
+[gnu.org/licenses/gpl-3.0](https://www.gnu.org/licenses/gpl-3.0.html) or in the
+`LICENSE` file of the DialDuo repository.
