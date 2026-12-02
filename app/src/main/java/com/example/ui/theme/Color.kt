@@ -79,7 +79,7 @@ val VivoToggleBgLight = Color(0xFFF0F0F0)
 val VivoToggleOnBgLight = Color(0xFFDCFCE7)
 val VivoToggleOnTextLight = Color(0xFF16A34A)
 val VivoBackspaceBgLight = Color(0xFFFDF6DC)
-val VivoBackspaceXLight = Color(0xFF9CA3AF)
+val VivoBackspaceXLight = Color(0xFFB5AF99) // warm grey X, PIL-sampled from Vivo light screenshot (was #9CA3AF cool grey — Vivo's X is warm beige-grey)
 val VivoTileBorderLight = Color(0xFFE5E7EB)
 
 // Navbar inactive grey, sampled from the Vivo screenshots (Fix 2):

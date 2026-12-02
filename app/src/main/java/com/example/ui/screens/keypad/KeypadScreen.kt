@@ -419,8 +419,14 @@ fun KeypadScreen(
                                 }
 
                                 // Right: borderless backspace TAG
-                                // (left-pointing tag with an X), 29x17dp.
-                                // Tap = deleteDigit, long-press = clearNumber.
+                                // (left-pointing tag with an X), 30x23dp
+                                // canvas rendering ~30x22.5dp. v1.1.4 used
+                                // 29x17dp — too short, so on the phone it
+                                // looked like a tiny dark blob. Vivo's tag
+                                // measures 72x54px (PIL row-profile of the
+                                // Vivo screenshots); the X is 23x23px
+                                // centred in the tag body. Tap =
+                                // deleteDigit, long-press = clearNumber.
                                 Box(
                                     modifier = Modifier
                                         .size(width = 48.dp, height = 36.dp)
@@ -433,36 +439,43 @@ fun KeypadScreen(
                                         .testTag("dialer_backspace_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Canvas(modifier = Modifier.size(width = 29.dp, height = 17.dp)) {
-                                        // Tag path in its 68x43 viewBox,
-                                        // uniformly scaled to 29x17dp.
-                                        val scale = 17f / 43f
-                                        val offsetXPx = ((29f - 68f * scale) / 2f).dp.toPx()
+                                    Canvas(modifier = Modifier.size(width = 30.dp, height = 23.dp)) {
+                                        // Tag path in its 72x54 viewBox
+                                        // (traced from Vivo screenshots:
+                                        // notch tip at left mid-height,
+                                        // body with small corner radii),
+                                        // uniformly scaled to 30x22.5dp so
+                                        // the shape is not distorted.
+                                        val scale = 30f / 72f
+                                        val offsetYPx = ((23f - 54f * scale) / 2f).dp.toPx()
                                         withTransform({
-                                            translate(left = offsetXPx, top = 0f)
+                                            translate(left = 0f, top = offsetYPx)
                                             scale(scaleX = scale, scaleY = scale)
                                         }) {
                                             val tagPath = Path().apply {
-                                                moveTo(0f, 21.5f)
-                                                lineTo(15f, 2f)
-                                                quadraticBezierTo(16.5f, 0f, 19f, 0f)
-                                                lineTo(62f, 0f)
-                                                quadraticBezierTo(68f, 0f, 68f, 6f)
-                                                lineTo(68f, 37f)
-                                                quadraticBezierTo(68f, 43f, 62f, 43f)
-                                                lineTo(19f, 43f)
-                                                quadraticBezierTo(16.5f, 43f, 15f, 41f)
+                                                moveTo(0f, 27f)
+                                                lineTo(19f, 8f)
+                                                quadraticBezierTo(20f, 3f, 25f, 3f)
+                                                lineTo(66f, 3f)
+                                                quadraticBezierTo(71f, 3f, 71f, 8f)
+                                                lineTo(71f, 46f)
+                                                quadraticBezierTo(71f, 51f, 66f, 51f)
+                                                lineTo(25f, 51f)
+                                                quadraticBezierTo(20f, 51f, 19f, 46f)
                                                 close()
                                             }
                                             drawPath(
                                                 tagPath,
                                                 color = if (isDarkTheme) VivoBackspaceBgDark else VivoBackspaceBgLight
                                             )
+                                            // X: 23x23px, centred in the
+                                            // tag body (measured x 31-54,
+                                            // y 17-40 in the 72x54 box).
                                             val xPath = Path().apply {
-                                                moveTo(26f, 9f)
-                                                lineTo(51f, 34f)
-                                                moveTo(51f, 9f)
-                                                lineTo(26f, 34f)
+                                                moveTo(31f, 17f)
+                                                lineTo(54f, 40f)
+                                                moveTo(54f, 17f)
+                                                lineTo(31f, 40f)
                                             }
                                             drawPath(
                                                 xPath,
