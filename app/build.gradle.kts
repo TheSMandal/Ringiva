@@ -16,12 +16,26 @@ android {
     applicationId = "com.aistudio.voiphone.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = 3
+    versionName = "1.1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    ndk {
-      abiFilters.addAll(listOf("arm64-v8a"))
+  }
+
+  // ABI splits (v1.1.1): :app:assembleRelease produces FIVE signed APKs —
+  // one per ABI plus the universal APK — all with the SAME versionCode
+  // (no versionCodeOverride, Zayn Play pattern), so every one
+  // update-installs over any older release. Outputs (Gradle default names):
+  // app-arm64-v8a-release.apk, app-armeabi-v7a-release.apk,
+  // app-x86-release.apk, app-x86_64-release.apk, app-universal-release.apk.
+  // Each split APK contains ONLY its ABI's libpjsua2.so, so all four
+  // app/src/main/jniLibs/<abi>/ dirs must exist before building.
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+      isUniversalApk = true
     }
   }
 
@@ -33,12 +47,10 @@ android {
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
+    // NOTE: no custom debug signing — Gradle's default debug keystore
+    // (~/.android/debug.keystore) is used. A previous custom debugConfig
+    // pointed at ${rootDir}/debug.keystore, which does not exist in the
+    // repo, so even debug builds failed. (B3 fix)
   }
 
   buildTypes {
@@ -48,7 +60,7 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
-    debug { signingConfig = signingConfigs.getByName("debugConfig") }
+    debug { /* default debug signing (see signingConfigs note above) */ }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
