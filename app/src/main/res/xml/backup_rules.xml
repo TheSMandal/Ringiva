@@ -1,13 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Audit M10: the Room database is EXCLUDED from Auto Backup.
+   SIP passwords stored in it are AES-GCM encrypted with a key held in
+   AndroidKeyStore, and AndroidKeyStore keys are NOT backed up or
+   restored. A restored database would therefore hold passwords that
+   can never be decrypted again, so every saved account would fail
+   registration with a confusing 401 until the user re-entered every
+   password. Excluding the database means a fresh install starts with
+   no accounts (the user adds their SIP account again) instead of
+   restoring an unusable one. The -shm/-wal/-journal sidecar files
+   belong to the same database and are excluded with it.
    See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="database" path="voiphone_database.db"/>
+    <exclude domain="database" path="voiphone_database.db-shm"/>
+    <exclude domain="database" path="voiphone_database.db-wal"/>
+    <exclude domain="database" path="voiphone_database.db-journal"/>
 </full-backup-content>
