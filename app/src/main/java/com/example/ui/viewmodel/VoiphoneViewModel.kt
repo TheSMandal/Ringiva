@@ -323,6 +323,11 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
     val availableAudioRoutes: StateFlow<List<com.example.audio.AudioDeviceRoute>> = audioRoute.availableRoutes
     val isBluetoothConnected: StateFlow<Boolean> = audioRoute.isBluetoothConnected
 
+    /** Routes the Speaker button offers — tap cycle and long-press
+     *  chooser: Earpiece → Loudspeaker → Bluetooth (Bluetooth only
+     *  while a Bluetooth audio device is actually connected). */
+    val speakerRoutes: StateFlow<List<com.example.audio.AudioDeviceRoute>> = audioRoute.speakerRoutes
+
     fun toggleAudioRoute() {
         audioRoute.toggleRoute()
     }

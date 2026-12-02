@@ -25,6 +25,17 @@ class SipAudioRouter(
 
     fun routeAudioToDefault() {
         requestAudioFocus()
+        // Respect a route the user already chose on the call screen
+        // (the AudioRouteManager path): if the loudspeaker is on,
+        // keep it. The session flag alone does not know about that
+        // path, so without this check a speaker switched on while the
+        // phone was still ringing was lost the moment the call was
+        // answered (routeAudioToEarpiece below). Routing only — no
+        // AEC setting, no gain change.
+        if (audioManager.isSpeakerphoneOn) {
+            routeAudioToSpeaker(true)
+            return
+        }
         val session = SipEngine.activeCall.value
         if (session?.isSpeakerOn == true) {
             routeAudioToSpeaker(true)

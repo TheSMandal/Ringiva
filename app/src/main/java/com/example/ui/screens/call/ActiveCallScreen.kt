@@ -6,6 +6,7 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -48,9 +50,11 @@ fun ActiveCallScreen(
 
     var showDtmfKeypad by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
+    var showRouteChooser by remember { mutableStateOf(false) }
     val dialConfig by viewModel.dialPadConfig.collectAsState()
     val screenConfig by viewModel.callScreenConfig.collectAsState()
     val currentAudioRoute by viewModel.currentAudioRoute.collectAsState()
+    val speakerRoutes by viewModel.speakerRoutes.collectAsState()
 
     val identity = SipUriUtils.buildIdentity(
         rawName = session.remoteName,
@@ -91,19 +95,11 @@ fun ActiveCallScreen(
         else -> Color.White.copy(alpha = 0.7f)
     }
 
-    val routeIcon = when (currentAudioRoute) {
-        AudioDeviceRoute.BLUETOOTH -> Icons.Default.BluetoothAudio
-        AudioDeviceRoute.SPEAKERPHONE -> Icons.Default.VolumeUp
-        AudioDeviceRoute.WIRED_HEADSET -> Icons.Default.Headset
-        AudioDeviceRoute.EARPIECE -> Icons.Default.PhoneInTalk
-    }
-
-    val routeLabel = when (currentAudioRoute) {
-        AudioDeviceRoute.BLUETOOTH -> "Bluetooth"
-        AudioDeviceRoute.SPEAKERPHONE -> "Speaker"
-        AudioDeviceRoute.WIRED_HEADSET -> "Headset"
-        AudioDeviceRoute.EARPIECE -> "Earpiece"
-    }
+    // The Speaker button shows the CURRENT route at a glance (icon +
+    // label change with it): Earpiece / Speaker (loudspeaker) /
+    // Bluetooth. It is the only audio-route button on this screen.
+    val routeIcon = audioRouteIcon(currentAudioRoute)
+    val routeLabel = audioRouteLabel(currentAudioRoute)
 
     Box(
         modifier = modifier
@@ -348,12 +344,17 @@ fun ActiveCallScreen(
                             onClick = { showDtmfKeypad = true }
                         )
 
+                        // ONE Speaker button for all three routes: a tap
+                        // cycles Earpiece → Loudspeaker → Bluetooth
+                        // (Bluetooth only while one is connected); a
+                        // long-press opens the route chooser instead.
                         InCallActionButton(
                             icon = routeIcon,
                             label = routeLabel,
                             isActive = currentAudioRoute == AudioDeviceRoute.BLUETOOTH || currentAudioRoute == AudioDeviceRoute.SPEAKERPHONE,
                             activeColor = if (currentAudioRoute == AudioDeviceRoute.BLUETOOTH) Color(0xFF3B82F6) else accentColor,
-                            onClick = { viewModel.toggleAudioRoute() }
+                            onClick = { viewModel.toggleAudioRoute() },
+                            onLongClick = { showRouteChooser = true }
                         )
                     }
 
@@ -422,6 +423,95 @@ fun ActiveCallScreen(
             }
         )
     }
+
+    if (showRouteChooser) {
+        AudioRouteChooserDialog(
+            routes = speakerRoutes,
+            currentRoute = currentAudioRoute,
+            onRouteSelected = { route ->
+                viewModel.setAudioRoute(route)
+                showRouteChooser = false
+            },
+            onDismiss = { showRouteChooser = false }
+        )
+    }
+}
+
+private fun audioRouteIcon(route: AudioDeviceRoute): ImageVector = when (route) {
+    AudioDeviceRoute.BLUETOOTH -> Icons.Default.BluetoothAudio
+    AudioDeviceRoute.SPEAKERPHONE -> Icons.Default.VolumeUp
+    AudioDeviceRoute.WIRED_HEADSET -> Icons.Default.Headset
+    AudioDeviceRoute.EARPIECE -> Icons.Default.PhoneInTalk
+}
+
+private fun audioRouteLabel(route: AudioDeviceRoute): String = when (route) {
+    AudioDeviceRoute.BLUETOOTH -> "Bluetooth"
+    AudioDeviceRoute.SPEAKERPHONE -> "Speaker"
+    AudioDeviceRoute.WIRED_HEADSET -> "Headset"
+    AudioDeviceRoute.EARPIECE -> "Earpiece"
+}
+
+/** Long-press chooser for the Speaker button: jump straight to a
+ *  route instead of tapping through the cycle. The list comes from
+ *  speakerRoutes, so Bluetooth appears here ONLY while a Bluetooth
+ *  audio device is actually connected — it is never listed (not even
+ *  greyed out) when nothing is connected. */
+@Composable
+private fun AudioRouteChooserDialog(
+    routes: List<AudioDeviceRoute>,
+    currentRoute: AudioDeviceRoute,
+    onRouteSelected: (AudioDeviceRoute) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Audio output",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                routes.forEach { route ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onRouteSelected(route) }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = audioRouteIcon(route),
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Text(
+                            text = audioRouteLabel(route),
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (route == currentRoute) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Current route",
+                                tint = VoiphoneGreen
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
 }
 
 @Composable
@@ -430,7 +520,8 @@ private fun InCallActionButton(
     label: String,
     isActive: Boolean,
     activeColor: Color = SteelBlue,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val buttonBg = if (isActive) activeColor else Color.White.copy(alpha = 0.15f)
     val iconColor = Color.White
@@ -444,7 +535,22 @@ private fun InCallActionButton(
             color = buttonBg,
             modifier = Modifier
                 .size(60.dp)
-                .clickable { onClick() }
+                .then(
+                    if (onLongClick != null) {
+                        // Long-press without the experimental
+                        // combinedClickable API (see the v1.1.5 CI
+                        // lesson): pointerInput + detectTapGestures,
+                        // the pattern the dial-pad keys use.
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { onClick() },
+                                onLongPress = { onLongClick() }
+                            )
+                        }
+                    } else {
+                        Modifier.clickable { onClick() }
+                    }
+                )
         ) {
             Box(
                 contentAlignment = Alignment.Center,

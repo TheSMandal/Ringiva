@@ -24,6 +24,26 @@ enum class AudioDeviceRoute {
     WIRED_HEADSET
 }
 
+/** The Speaker button's route list, in tap order: Earpiece (normal
+ *  speaker) → Loudspeaker → Bluetooth. Bluetooth is in the list ONLY
+ *  when a Bluetooth audio device is actually connected — it is never
+ *  shown (not even as a greyed-out entry) when nothing is connected. */
+fun speakerRouteList(bluetoothConnected: Boolean): List<AudioDeviceRoute> =
+    if (bluetoothConnected) {
+        listOf(AudioDeviceRoute.EARPIECE, AudioDeviceRoute.SPEAKERPHONE, AudioDeviceRoute.BLUETOOTH)
+    } else {
+        listOf(AudioDeviceRoute.EARPIECE, AudioDeviceRoute.SPEAKERPHONE)
+    }
+
+/** One tap on the Speaker button: Earpiece → Loudspeaker → Bluetooth
+ *  → Earpiece. A route the button does not know (e.g. a wired headset)
+ *  wraps back to Earpiece. Pure function — see AudioRouteCycleTest. */
+fun nextSpeakerRoute(current: AudioDeviceRoute, bluetoothConnected: Boolean): AudioDeviceRoute {
+    val routes = speakerRouteList(bluetoothConnected)
+    val index = routes.indexOf(current)
+    return if (index >= 0 && index < routes.size - 1) routes[index + 1] else routes[0]
+}
+
 class AudioRouteManager(private val context: Context) : SensorEventListener {
 
     private val TAG = "AudioRouteManager"
@@ -39,6 +59,14 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
 
     private val _availableRoutes = MutableStateFlow<List<AudioDeviceRoute>>(listOf(AudioDeviceRoute.EARPIECE, AudioDeviceRoute.SPEAKERPHONE))
     val availableRoutes: StateFlow<List<AudioDeviceRoute>> = _availableRoutes.asStateFlow()
+
+    /** Routes the Speaker button offers — its tap cycle AND its
+     *  long-press chooser. Same list as speakerRouteList(), kept as a
+     *  flow so the chooser updates the moment a Bluetooth device
+     *  connects or disconnects. Bluetooth is in this list ONLY while
+     *  a Bluetooth audio device is actually connected. */
+    private val _speakerRoutes = MutableStateFlow<List<AudioDeviceRoute>>(speakerRouteList(false))
+    val speakerRoutes: StateFlow<List<AudioDeviceRoute>> = _speakerRoutes.asStateFlow()
 
     private val _isBluetoothConnected = MutableStateFlow(false)
     val isBluetoothConnected: StateFlow<Boolean> = _isBluetoothConnected.asStateFlow()
@@ -143,6 +171,7 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
 
         _isBluetoothConnected.value = btConnected
         _availableRoutes.value = routes
+        _speakerRoutes.value = speakerRouteList(btConnected)
 
         // If active route was Bluetooth but disconnected, revert to earpiece
         if (_currentRoute.value == AudioDeviceRoute.BLUETOOTH && !btConnected) {
@@ -278,10 +307,12 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
 
     fun toggleRoute(): AudioDeviceRoute {
         updateAvailableRoutes()
-        val available = _availableRoutes.value
-        val currentIndex = available.indexOf(_currentRoute.value)
-        val nextIndex = if (currentIndex >= 0 && currentIndex < available.size - 1) currentIndex + 1 else 0
-        val nextRoute = available[nextIndex]
+        // Cycle ONLY the Speaker button's three routes (Earpiece →
+        // Loudspeaker → Bluetooth → Earpiece). A wired headset is
+        // never in this cycle — the user asked for exactly these
+        // three routes on this button. Bluetooth is skipped here
+        // when nothing is connected (nextSpeakerRoute).
+        val nextRoute = nextSpeakerRoute(_currentRoute.value, _isBluetoothConnected.value)
         setRoute(nextRoute)
         return nextRoute
     }
