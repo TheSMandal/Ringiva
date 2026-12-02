@@ -109,6 +109,7 @@ object RecordingManager {
                 return currentRecorder
             }
 
+            var recorder: AudioMediaRecorder? = null
             try {
                 val dir = File(context.getExternalFilesDir(null), "RingivaRecordings").apply {
                     if (!exists()) mkdirs()
@@ -116,7 +117,7 @@ object RecordingManager {
                 val filename = "Ringiva_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.wav"
                 val file = File(dir, filename)
 
-                val recorder = AudioMediaRecorder()
+                recorder = AudioMediaRecorder()
                 recorder.createRecorder(file.absolutePath)
 
                 currentRecorder = recorder
@@ -129,6 +130,11 @@ object RecordingManager {
                 Log.i(TAG, "Started PJSIP audio recording to ${file.absolutePath}")
                 return recorder
             } catch (e: Throwable) {
+                // FIX (1.1.15): delete a half-created native recorder so
+                // a failed createRecorder never leaves a native object
+                // for the GC finalizer on an unregistered thread (which
+                // trips the same pjlib thread-registration assertion).
+                try { recorder?.delete() } catch (_: Throwable) {}
                 Log.e(TAG, "Failed to start audio recording: ${e.message}", e)
                 return null
             }

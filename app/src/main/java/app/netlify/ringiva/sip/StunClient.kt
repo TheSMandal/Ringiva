@@ -99,7 +99,11 @@ object StunClient {
                                     publicIp = InetAddress.getByAddress(ipBytes).hostAddress ?: ""
                                 }
                             }
-                            offset += attrLen
+                            // FIX (1.1.15): RFC 5389 pads every attribute
+                            // to a 4-byte boundary — skip the padding, or
+                            // the next attribute is misread and a valid
+                            // response can look like a failure.
+                            offset += attrLen + ((4 - (attrLen % 4)) % 4)
                         }
 
                         val localIp = socket.localAddress.hostAddress ?: "127.0.0.1"

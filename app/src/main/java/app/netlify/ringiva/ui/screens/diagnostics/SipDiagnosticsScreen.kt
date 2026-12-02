@@ -136,17 +136,27 @@ fun SipDiagnosticsScreen(
                                     )
                                 }
 
-                                // Step 2: DNS Resolution
-                                val domain = activeAccount?.sipDomain?.ifBlank { "sip.voiphone.org" } ?: "sip.voiphone.org"
-                                steps = steps.toMutableList().also {
-                                    it[1] = it[1].copy(status = "Running", details = "Querying DNS for $domain...")
+                                // Step 2: DNS Resolution — the configured
+                                // SIP account's real server, never the old
+                                // sample domain. No account -> skip honestly.
+                                val domain = activeAccount?.let { acc ->
+                                    acc.sipServer.ifBlank { acc.sipDomain }.takeIf { it.isNotBlank() }
                                 }
-                                val dns = viewModel.runDnsTest(domain)
-                                steps = steps.toMutableList().also {
-                                    it[1] = it[1].copy(
-                                        status = if (dns.ipv4Addresses.isNotEmpty()) "Success" else "Warning",
-                                        details = if (dns.ipv4Addresses.isNotEmpty()) "Resolved in ${dns.lookupTimeMs}ms: ${dns.ipv4Addresses.joinToString(", ")}" else "DNS error: ${dns.error}"
-                                    )
+                                if (domain == null) {
+                                    steps = steps.toMutableList().also {
+                                        it[1] = it[1].copy(status = "Warning", details = "No SIP account configured — DNS lookup skipped")
+                                    }
+                                } else {
+                                    steps = steps.toMutableList().also {
+                                        it[1] = it[1].copy(status = "Running", details = "Querying DNS for $domain...")
+                                    }
+                                    val dns = viewModel.runDnsTest(domain)
+                                    steps = steps.toMutableList().also {
+                                        it[1] = it[1].copy(
+                                            status = if (dns.ipv4Addresses.isNotEmpty()) "Success" else "Warning",
+                                            details = if (dns.ipv4Addresses.isNotEmpty()) "Resolved in ${dns.lookupTimeMs}ms: ${dns.ipv4Addresses.joinToString(", ")}" else "DNS error: ${dns.error}"
+                                        )
+                                    }
                                 }
 
                                 // Step 3: STUN

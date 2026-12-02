@@ -287,6 +287,13 @@ object SipEngine {
                 isInitialized = true
                 SipLogger.log(TAG, "Ringiva PJSIP Endpoint started successfully")
 
+                // FIX (1.1.15, hardening): register the main thread with
+                // pjlib now that an endpoint exists, so any future pjsua2
+                // call from the main thread no longer trips the pjlib
+                // thread-registration assertion. This is hardening only —
+                // the recorder calls are routed through the PJSIP thread.
+                Handler(Looper.getMainLooper()).post { registerCurrentThreadEx() }
+
                 // Apply the persisted codec enable/disable state to the engine
                 // (codecs the engine does not report get no toggle).
                 try {
@@ -1079,12 +1086,20 @@ object SipEngine {
     fun toggleRecording(): Boolean {
         val active = _activeCall.value ?: return false
         return if (!RecordingManager.isRecordingActive()) {
-            val recorder = RecordingManager.startRecording(
-                appContext,
-                active.callId,
-                active.remoteNumber,
-                active.remoteName
-            )
+            // FIX (1.1.15): create the native recorder on the registered
+            // PJSIP thread, never on the calling (main) thread — pjlib
+            // aborts the process when called from an unregistered thread,
+            // which is what killed the app on every Record tap. Every
+            // other in-call action already routes through this thread.
+            val recorder = runOnPjsipThreadAndWait {
+                registerCurrentThreadEx()
+                RecordingManager.startRecording(
+                    appContext,
+                    active.callId,
+                    active.remoteNumber,
+                    active.remoteName
+                )
+            }
             val success = recorder != null
             if (success) {
                 // The media bridge was built when the call connected —
@@ -1101,7 +1116,13 @@ object SipEngine {
             updateActiveCallSession { it.copy(isRecording = success) }
             success
         } else {
-            RecordingManager.stopRecording(appContext)
+            // FIX (1.1.15): stop the native recorder on the registered
+            // PJSIP thread too — deleting it from the main thread trips
+            // the same pjlib thread-registration assertion.
+            runOnPjsipThreadAndWait {
+                registerCurrentThreadEx()
+                RecordingManager.stopRecording(appContext)
+            }
             updateActiveCallSession { it.copy(isRecording = false) }
             false
         }
