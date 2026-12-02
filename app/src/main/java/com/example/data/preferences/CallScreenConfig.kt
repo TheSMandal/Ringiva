@@ -4,98 +4,124 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
+/** Call-screen style: one of the 20 stock designs (see CallScreenDesigns)
+ *  plus the user's customisation overrides. The design's stock tokens
+ *  (background gradient, foreground, accent, button order, gesture,
+ *  arrangement, end style) come from the design catalog; the fields
+ *  below are the overrides the Studio saves. When an override is blank
+ *  the design's stock value is used.
+ *
+ *  v1.1.7: `preset` is kept for migration only — it now holds the design
+ *  id (e.g. "vivo"). Old preset names ("Vivo", "OPPO", ...) map to
+ *  design ids via CallScreenDesigns.idForOldPreset. */
 @Immutable
 data class CallScreenConfig(
-    val preset: String = "Vivo", // Vivo, OPPO, Motorola, Samsung, Google Pixel, Minimal Modern, Classic, Custom
-    val backgroundType: String = "Gradient", // Solid, Gradient, Image, Pattern
+    val preset: String = "vivo", // design id (was: Vivo, OPPO, Motorola, Samsung, Google Pixel, Minimal Modern, Classic, Custom)
+    val backgroundType: String = "Gradient", // Gradient, Solid, Image
     val solidColorHex: String = "#050B14",
-    val gradientId: String = "vivo_neon", // vivo_neon, ocean_teal, cosmic_violet, sunset_ruby, deep_night, emerald_glow
+    val gradientId: String = "vivo_neon", // legacy named gradients (pre-v1.1.7 configs)
     val customImageUri: String? = null,
-    val buttonShape: String = "Circle", // Circle, Pill, RoundedSquare
-    val avatarStyle: String = "GlowCircle", // GlowCircle, SquareRound, LargeCircle, Minimal
-    val accentColorHex: String = "#5CB82A",
-    val textColorHex: String = "#FFFFFF",
+    val buttonShape: String = "Circle", // legacy (Circle, Pill, RoundedSquare) — end style now comes from the design
+    val avatarStyle: String = "GlowCircle", // GlowCircle, SquareRound, LargeCircle, Minimal, FullBleed
+    val accentColorHex: String = "",
+    val textColorHex: String = "",
     val showAccountBanner: Boolean = true,
-    val showSipUri: Boolean = false
+    val showSipUri: Boolean = false,
+    val nameSize: String = "M", // S, M, L — caller-name size override
+    val gestureOverride: String = "" // "" = the design's stock gesture; else a CallGesture name
 ) {
+    /** The selected design (falls back to Vivo for unknown ids). */
+    val design: CallScreenDesign
+        get() = CallScreenDesigns.byId(preset)
+
+    /** Effective background gradient stops (stock design, unless the
+     *  user picked a solid colour or a legacy named gradient). */
+    val bgTop: Color
+        get() = parseHexOr(design.bgTopHex, Color(0xFF101018))
+    val bgBottom: Color
+        get() = parseHexOr(design.bgBottomHex, Color(0xFF23232F))
+
+    fun backgroundBrush(): Brush = when (backgroundType) {
+        "Solid" -> Brush.verticalGradient(
+            listOf(parseHexOr(solidColorHex, bgTop), parseHexOr(solidColorHex, bgBottom))
+        )
+        // "design" (or blank) = the design's own two-stop gradient.
+        // A legacy named gradient id (saved before v1.1.7) keeps working.
+        "Gradient" -> if (gradientId == "design" || gradientId.isBlank()) {
+            Brush.verticalGradient(listOf(bgTop, bgBottom))
+        } else {
+            getGradientBrush(gradientId)
+        }
+        else -> Brush.verticalGradient(listOf(bgTop, bgBottom))
+    }
+
+    val fgColor: Color
+        get() = parseHexOr(textColorHex.ifBlank { design.fgHex }, Color.White)
+    val subColor: Color
+        get() = parseHexOr(design.subHex, Color.White.copy(alpha = 0.75f))
+    val accentColor: Color
+        get() = parseHexOr(accentColorHex.ifBlank { design.accentHex }, VoiphoneGreenFallback)
+    val declineColor: Color
+        get() = parseHexOr(design.declineHex, Color(0xFFEF4444))
+    val brandColor: Color
+        get() = parseHexOr(design.brandHex, accentColor)
+
+    /** Caller-name size in sp: S = stock - 4, M = stock, L = stock + 4. */
+    val nameSizeSp: Float
+        get() = when (nameSize) {
+            "S" -> design.nameSizeSp - 4f
+            "L" -> design.nameSizeSp + 4f
+            else -> design.nameSizeSp
+        }
+
+    val effectiveGesture: CallGesture
+        get() = try {
+            if (gestureOverride.isBlank()) design.gesture
+            else CallGesture.valueOf(gestureOverride)
+        } catch (_: Throwable) {
+            design.gesture
+        }
+
     companion object {
+        private val VoiphoneGreenFallback = Color(0xFF5CB82A)
+
+        fun parseHexOr(hex: String, fallback: Color): Color = try {
+            Color(android.graphics.Color.parseColor(hex))
+        } catch (_: Throwable) {
+            fallback
+        }
+
+        /** Stock config for one of the 20 designs (used by the Studio
+         *  when the user taps a design, and by Reset). */
+        fun forDesign(designId: String): CallScreenConfig {
+            val design = CallScreenDesigns.byId(designId)
+            return CallScreenConfig(
+                preset = design.id,
+                backgroundType = "Gradient",
+                solidColorHex = design.bgTopHex,
+                gradientId = "design",
+                customImageUri = null,
+                buttonShape = if (design.endStyle == EndButtonStyle.PILL) "Pill" else "Circle",
+                avatarStyle = "GlowCircle",
+                accentColorHex = "",
+                textColorHex = "",
+                showAccountBanner = true,
+                showSipUri = false,
+                nameSize = "M",
+                gestureOverride = ""
+            )
+        }
+
+        /** Legacy presets (pre-v1.1.7). Kept so saved configs still
+         *  load; they now resolve to the matching new design. */
         fun getPresetConfig(presetName: String): CallScreenConfig {
-            return when (presetName) {
-                "Vivo" -> CallScreenConfig(
-                    preset = "Vivo",
-                    backgroundType = "Gradient",
-                    solidColorHex = "#050709",
-                    gradientId = "vivo_neon",
-                    buttonShape = "Circle",
-                    avatarStyle = "GlowCircle",
-                    accentColorHex = "#5CB82A",
-                    textColorHex = "#FFFFFF"
-                )
-                "OPPO" -> CallScreenConfig(
-                    preset = "OPPO",
-                    backgroundType = "Gradient",
-                    solidColorHex = "#0A1128",
-                    gradientId = "ocean_teal",
-                    buttonShape = "Pill",
-                    avatarStyle = "SquareRound",
-                    accentColorHex = "#10B981",
-                    textColorHex = "#FFFFFF"
-                )
-                "Motorola" -> CallScreenConfig(
-                    preset = "Motorola",
-                    backgroundType = "Solid",
-                    solidColorHex = "#0D0F12",
-                    gradientId = "deep_night",
-                    buttonShape = "Circle",
-                    avatarStyle = "LargeCircle",
-                    accentColorHex = "#3B82F6",
-                    textColorHex = "#FFFFFF"
-                )
-                "Samsung" -> CallScreenConfig(
-                    preset = "Samsung",
-                    backgroundType = "Solid",
-                    solidColorHex = "#121417",
-                    gradientId = "deep_night",
-                    buttonShape = "RoundedSquare",
-                    avatarStyle = "SquareRound",
-                    accentColorHex = "#2563EB",
-                    textColorHex = "#FFFFFF"
-                )
-                "Google Pixel" -> CallScreenConfig(
-                    preset = "Google Pixel",
-                    backgroundType = "Gradient",
-                    solidColorHex = "#1E1E24",
-                    gradientId = "cosmic_violet",
-                    buttonShape = "Circle",
-                    avatarStyle = "LargeCircle",
-                    accentColorHex = "#A78BFA",
-                    textColorHex = "#F3F4F6"
-                )
-                "Minimal Modern" -> CallScreenConfig(
-                    preset = "Minimal Modern",
-                    backgroundType = "Solid",
-                    solidColorHex = "#000000",
-                    gradientId = "deep_night",
-                    buttonShape = "Pill",
-                    avatarStyle = "Minimal",
-                    accentColorHex = "#FFFFFF",
-                    textColorHex = "#E5E7EB"
-                )
-                "Classic" -> CallScreenConfig(
-                    preset = "Classic",
-                    backgroundType = "Solid",
-                    solidColorHex = "#18181B",
-                    gradientId = "deep_night",
-                    buttonShape = "Circle",
-                    avatarStyle = "LargeCircle",
-                    accentColorHex = "#5CB82A",
-                    textColorHex = "#FFFFFF"
-                )
-                else -> CallScreenConfig(
-                    preset = "Custom",
-                    backgroundType = "Gradient",
-                    gradientId = "vivo_neon"
-                )
+            val designId = CallScreenDesigns.idForOldPreset(presetName)
+            // "Custom" keeps the user's overrides; anything else is the
+            // matching design's stock look.
+            return if (presetName == "Custom") {
+                CallScreenConfig(preset = "vivo", backgroundType = "Gradient", gradientId = "vivo_neon")
+            } else {
+                forDesign(designId)
             }
         }
 

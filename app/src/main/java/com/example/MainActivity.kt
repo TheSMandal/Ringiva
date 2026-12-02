@@ -13,6 +13,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -178,6 +179,13 @@ class MainActivity : ComponentActivity() {
 
             var currentScreen by remember { mutableStateOf<NavScreen>(NavScreen.Dial) }
             var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }
+            // In-call Contacts: the Contacts button on the call screen
+            // opens the contact list over the call (the call keeps
+            // running); the banner returns to the call screen.
+            var showContactsDuringCall by remember { mutableStateOf(false) }
+            LaunchedEffect(activeCall) {
+                if (activeCall == null) showContactsDuringCall = false
+            }
 
             // M8: sip: link handling — prefill the keypad with the existing
             // keypad state and show the Dial tab. No auto-dial and no new
@@ -225,10 +233,48 @@ class MainActivity : ComponentActivity() {
                     }
                     // 2. Else if there is an active connected/dialing call, display full-screen Active Call UI
                     else if (activeCall != null) {
-                        ActiveCallScreen(
-                            session = activeCall!!,
-                            viewModel = viewModel
-                        )
+                        if (showContactsDuringCall) {
+                            // Contacts over the call: a banner on top
+                            // returns to the call screen; the call
+                            // itself keeps running underneath.
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showContactsDuringCall = false }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = null,
+                                            tint = Color.White
+                                        )
+                                        Text(
+                                            text = "In call — tap to return to the call",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                ContactsScreen(
+                                    viewModel = viewModel,
+                                    inCallMode = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            ActiveCallScreen(
+                                session = activeCall!!,
+                                viewModel = viewModel,
+                                onOpenContacts = { showContactsDuringCall = true }
+                            )
+                        }
                     }
                     // 3. Normal App Navigation
                     else {

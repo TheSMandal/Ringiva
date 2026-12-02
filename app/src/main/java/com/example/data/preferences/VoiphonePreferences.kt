@@ -372,7 +372,8 @@ class VoiphonePreferences(context: Context) {
         return CountryDialingInfo(iso, name, dial, flag)
     }
 
-    // Call Screen Studio
+    // Call Screen Studio (v1.1.7: preset holds the design id; old
+    // preset names migrate to design ids on load)
     fun updateCallScreenConfig(config: CallScreenConfig) {
         _callScreenConfig.value = config
         prefs.edit().apply {
@@ -387,13 +388,18 @@ class VoiphonePreferences(context: Context) {
             putString("cs_text_hex", config.textColorHex)
             putBoolean("cs_show_banner", config.showAccountBanner)
             putBoolean("cs_show_sip_uri", config.showSipUri)
+            putString("cs_name_size", config.nameSize)
+            putString("cs_gesture_override", config.gestureOverride)
             apply()
         }
     }
 
     private fun loadCallScreenConfig(): CallScreenConfig {
-        val preset = prefs.getString("cs_preset", "Vivo") ?: "Vivo"
-        val defaultForPreset = CallScreenConfig.getPresetConfig(preset)
+        val rawPreset = prefs.getString("cs_preset", "vivo") ?: "vivo"
+        // Migrate old preset names ("Vivo", "OPPO", ...) to design ids.
+        val preset = if (CallScreenDesigns.ALL.any { it.id == rawPreset }) rawPreset
+            else CallScreenDesigns.idForOldPreset(rawPreset)
+        val defaultForPreset = CallScreenConfig.forDesign(preset)
         return CallScreenConfig(
             preset = preset,
             backgroundType = prefs.getString("cs_bg_type", defaultForPreset.backgroundType) ?: defaultForPreset.backgroundType,
@@ -405,7 +411,9 @@ class VoiphonePreferences(context: Context) {
             accentColorHex = prefs.getString("cs_accent_hex", defaultForPreset.accentColorHex) ?: defaultForPreset.accentColorHex,
             textColorHex = prefs.getString("cs_text_hex", defaultForPreset.textColorHex) ?: defaultForPreset.textColorHex,
             showAccountBanner = prefs.getBoolean("cs_show_banner", defaultForPreset.showAccountBanner),
-            showSipUri = prefs.getBoolean("cs_show_sip_uri", defaultForPreset.showSipUri)
+            showSipUri = prefs.getBoolean("cs_show_sip_uri", defaultForPreset.showSipUri),
+            nameSize = prefs.getString("cs_name_size", "M") ?: "M",
+            gestureOverride = prefs.getString("cs_gesture_override", "") ?: ""
         )
     }
 }

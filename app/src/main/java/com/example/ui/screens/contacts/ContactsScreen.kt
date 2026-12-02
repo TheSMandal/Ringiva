@@ -44,7 +44,12 @@ import com.example.ui.viewmodel.VoiphoneViewModel
 @Composable
 fun ContactsScreen(
     viewModel: VoiphoneViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // In-call mode: the list opens over an active call (from the
+    // Contacts button on the call screen). The add FAB is hidden and
+    // calling another contact is blocked with a toast — the current
+    // call must end first. Viewing/searching still works.
+    inCallMode: Boolean = false
 ) {
     val context = LocalContext.current
     val contacts by viewModel.contacts.collectAsState()
@@ -387,21 +392,24 @@ fun ContactsScreen(
         }
 
         // Green "+" FAB 57dp, right 27dp, bottom 38dp above content bottom.
-        FloatingActionButton(
-            onClick = { showAddDialog = true },
-            containerColor = VivoCallGreen,
-            contentColor = Color.White,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 27.dp, bottom = 38.dp)
-                .size(57.dp)
-                .testTag("add_contact_fab")
-        ) {
-            Icon(
-                imageVector = Icons.Default.Add,
-                contentDescription = "Add Contact",
-                modifier = Modifier.size(28.dp)
-            )
+        // Hidden in in-call mode (no adding contacts mid-call).
+        if (!inCallMode) {
+            FloatingActionButton(
+                onClick = { showAddDialog = true },
+                containerColor = VivoCallGreen,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 27.dp, bottom = 38.dp)
+                    .size(57.dp)
+                    .testTag("add_contact_fab")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Add Contact",
+                    modifier = Modifier.size(28.dp)
+                )
+            }
         }
     }
 
@@ -411,7 +419,15 @@ fun ContactsScreen(
             contact = selectedContactForDetail!!,
             onDismiss = { selectedContactForDetail = null },
             onCall = { number, name ->
-                viewModel.makeCall(number, name)
+                if (inCallMode) {
+                    Toast.makeText(
+                        context,
+                        "End the current call first to call another contact",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    viewModel.makeCall(number, name)
+                }
             },
             onToggleFavorite = { contact ->
                 viewModel.toggleFavorite(contact)

@@ -2,7 +2,7 @@ package com.example.ui.screens.call
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,32 +24,46 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.audio.AudioDeviceRoute
 import com.example.data.SipUriUtils
+import com.example.data.preferences.CallArrangement
+import com.example.data.preferences.CallControl
 import com.example.data.preferences.CallScreenConfig
+import com.example.data.preferences.EndButtonStyle
 import com.example.sip.ActiveCallSession
 import com.example.sip.CallState
 import com.example.ui.components.DialPadView
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
-import com.example.ui.theme.SteelBlue
+
+/** One of the six in-call controls. All six actually work. */
+private data class ControlItem(
+    val control: CallControl,
+    val icon: ImageVector,
+    val label: String,
+    val isActive: Boolean,
+    val activeColor: Color,
+    val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)? = null
+)
 
 @Composable
 fun ActiveCallScreen(
     session: ActiveCallSession,
     viewModel: VoiphoneViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenContacts: () -> Unit = {}
 ) {
     BackHandler {
         // Prevent accidental back dismiss; user must tap end call
     }
 
     var showDtmfKeypad by remember { mutableStateOf(false) }
-    var showTransferDialog by remember { mutableStateOf(false) }
     var showRouteChooser by remember { mutableStateOf(false) }
     val dialConfig by viewModel.dialPadConfig.collectAsState()
     val screenConfig by viewModel.callScreenConfig.collectAsState()
@@ -62,17 +76,14 @@ fun ActiveCallScreen(
         accountName = session.accountName
     )
 
-    val customBgColor = try {
-        Color(android.graphics.Color.parseColor(screenConfig.solidColorHex))
-    } catch (_: Throwable) {
-        Color(0xFF050709)
-    }
+    val design = screenConfig.design
+    val fg = screenConfig.fgColor
+    val sub = screenConfig.subColor
+    val accentColor = screenConfig.accentColor
+    val declineColor = screenConfig.declineColor
 
-    val accentColor = try {
-        Color(android.graphics.Color.parseColor(screenConfig.accentColorHex))
-    } catch (_: Throwable) {
-        VoiphoneGreen
-    }
+    val isOutgoing = session.state == CallState.DIALING || session.state == CallState.RINGING
+    val arrangement = if (isOutgoing) design.arrangementOutgoing else design.arrangementActive
 
     val durationMins = session.durationSeconds / 60
     val durationSecs = session.durationSeconds % 60
@@ -92,7 +103,7 @@ fun ActiveCallScreen(
         session.isOnHold -> Color(0xFFF59E0B)
         session.state == CallState.CONNECTED -> accentColor
         session.state == CallState.DISCONNECTED -> VoiphoneCallRed
-        else -> Color.White.copy(alpha = 0.7f)
+        else -> sub
     }
 
     // The Speaker button shows the CURRENT route at a glance (icon +
@@ -101,16 +112,80 @@ fun ActiveCallScreen(
     val routeIcon = audioRouteIcon(currentAudioRoute)
     val routeLabel = audioRouteLabel(currentAudioRoute)
 
+    // The six controls, in this design's real order. All six work:
+    // Mute, Keypad (DTMF), Speaker (v1.1.6 3-way), Hold, Record,
+    // Contacts (opens the contacts list over the call).
+    val controls = design.buttonOrder.map { control ->
+        when (control) {
+            CallControl.MUTE -> ControlItem(
+                control = control,
+                icon = if (session.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                label = if (session.isMuted) "Unmute" else "Mute",
+                isActive = session.isMuted,
+                activeColor = accentColor,
+                onClick = { viewModel.toggleMute() }
+            )
+            CallControl.KEYPAD -> ControlItem(
+                control = control,
+                icon = Icons.Default.Dialpad,
+                label = "Keypad",
+                isActive = showDtmfKeypad,
+                activeColor = accentColor,
+                onClick = { showDtmfKeypad = true }
+            )
+            CallControl.SPEAKER -> ControlItem(
+                control = control,
+                icon = routeIcon,
+                label = routeLabel,
+                isActive = currentAudioRoute == AudioDeviceRoute.BLUETOOTH || currentAudioRoute == AudioDeviceRoute.SPEAKERPHONE,
+                activeColor = if (currentAudioRoute == AudioDeviceRoute.BLUETOOTH) Color(0xFF3B82F6) else accentColor,
+                onClick = { viewModel.toggleAudioRoute() },
+                onLongClick = { showRouteChooser = true }
+            )
+            CallControl.HOLD -> ControlItem(
+                control = control,
+                icon = if (session.isOnHold) Icons.Default.PlayArrow else Icons.Default.Pause,
+                label = if (session.isOnHold) "Unhold" else "Hold",
+                isActive = session.isOnHold,
+                activeColor = Color(0xFFF59E0B),
+                onClick = { viewModel.toggleHold() }
+            )
+            CallControl.RECORD -> ControlItem(
+                control = control,
+                icon = Icons.Default.FiberManualRecord,
+                label = if (session.isRecording) "Stop Rec" else "Record",
+                isActive = session.isRecording,
+                activeColor = VoiphoneCallRed,
+                onClick = { viewModel.toggleRecording() }
+            )
+            CallControl.CONTACTS -> ControlItem(
+                control = control,
+                icon = Icons.Default.People,
+                label = "Contacts",
+                isActive = false,
+                activeColor = accentColor,
+                onClick = onOpenContacts
+            )
+        }
+    }
+
+    // Outgoing calls: the avatar pulses (ringing) — the gallery's
+    // outgoing state (big avatar + pulsing ring, no timer yet).
+    val pulse = rememberInfiniteTransition(label = "outgoing_pulse")
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .then(
-                when (screenConfig.backgroundType) {
-                    "Gradient" -> Modifier.background(CallScreenConfig.getGradientBrush(screenConfig.gradientId))
-                    "Solid" -> Modifier.background(customBgColor)
-                    else -> Modifier.background(Color.Black)
-                }
-            )
+            .background(screenConfig.backgroundBrush())
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -188,11 +263,11 @@ fun ActiveCallScreen(
                     )
                 }
 
-                // Contact Name
+                // Contact Name (size from the Studio's caller-name size)
                 Text(
                     text = identity.displayName,
-                    color = Color.White,
-                    fontSize = 28.sp,
+                    color = fg,
+                    fontSize = screenConfig.nameSizeSp.sp,
                     fontWeight = FontWeight.Bold
                 )
 
@@ -200,23 +275,42 @@ fun ActiveCallScreen(
                 if (identity.displayNumber.isNotBlank() && identity.displayNumber != identity.displayName) {
                     Text(
                         text = identity.displayNumber,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = sub,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Normal
                     )
                 }
 
-                // Call State / Timer
-                Text(
-                    text = callStatusText,
-                    color = statusColor,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                // Call State / Timer (+ HD badge on Vivo's design)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = callStatusText,
+                        color = statusColor,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (design.hasHdBadge && session.state == CallState.CONNECTED) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = fg.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = "HD",
+                                color = fg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(8.dp))
 
-                // Avatar matching OEM preset
+                // Avatar matching the selected design's avatar style
                 val initial = identity.displayName.take(1).uppercase().ifBlank { "?" }
                 val avatarColor = try {
                     Color(android.graphics.Color.parseColor(identity.avatarColorHex))
@@ -224,78 +318,109 @@ fun ActiveCallScreen(
                     accentColor
                 }
 
-                when (screenConfig.avatarStyle) {
-                    "GlowCircle" -> {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isOutgoing) {
+                        // Pulsing ring while the call is ringing out.
                         Box(
                             modifier = Modifier
-                                .size(96.dp)
-                                .border(2.5.dp, accentColor.copy(alpha = 0.8f), CircleShape)
-                                .padding(5.dp)
-                                .clip(CircleShape)
-                                .background(avatarColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = initial,
-                                color = Color.White,
-                                fontSize = 38.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                                .size(128.dp)
+                                .border(2.dp, accentColor.copy(alpha = pulseAlpha), CircleShape)
+                        )
                     }
-                    "SquareRound" -> {
-                        Box(
-                            modifier = Modifier
-                                .size(90.dp)
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(avatarColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = initial,
-                                color = Color.White,
-                                fontSize = 36.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                    when (screenConfig.avatarStyle) {
+                        "GlowCircle" -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .border(2.5.dp, accentColor.copy(alpha = 0.8f), CircleShape)
+                                    .padding(5.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = Color.White,
+                                    fontSize = 38.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                    }
-                    "Minimal" -> {
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .border(1.5.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.1f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = initial,
-                                color = Color.White,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        "SquareRound" -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(90.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(avatarColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = Color.White,
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
-                    }
-                    else -> {
-                        Box(
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(CircleShape)
-                                .background(avatarColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = initial,
-                                color = Color.White,
-                                fontSize = 38.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                        "Minimal" -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .border(1.5.dp, fg.copy(alpha = 0.3f), CircleShape)
+                                    .clip(CircleShape)
+                                    .background(fg.copy(alpha = 0.1f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = fg,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        "FullBleed" -> {
+                            // Full-bleed photo style: a large avatar with
+                            // a wide soft ring of the contact colour.
+                            Box(
+                                modifier = Modifier
+                                    .size(120.dp)
+                                    .border(10.dp, avatarColor.copy(alpha = 0.25f), CircleShape)
+                                    .padding(6.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = Color.White,
+                                    fontSize = 48.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initial,
+                                    color = Color.White,
+                                    fontSize = 38.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 2. Center Content: In-Call DTMF dialpad OR 2x3 Controls Matrix
+            // 2. Center Content: In-Call DTMF dialpad OR the design's
+            //    6-button control grid (same 6 in Outgoing and Active).
             if (showDtmfKeypad) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -318,110 +443,74 @@ fun ActiveCallScreen(
                     }
                 }
             } else {
-                // 2x3 In-Call Action Grid (Mute, Keypad, Audio Route / Bluetooth, Hold, Record, Transfer)
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                ControlGrid(
+                    controls = controls,
+                    arrangement = arrangement,
+                    fg = fg,
+                    sub = sub,
+                    accent = accentColor,
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 3. Bottom: End Call Button (circle or pill per design)
+            if (design.endStyle == EndButtonStyle.PILL) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = VoiphoneCallRed,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .height(56.dp)
+                        .widthIn(min = 200.dp)
+                        .clickable { viewModel.endCall() }
+                        .testTag("end_call_button")
                 ) {
-                    // Row 1: Mute | Keypad | Audio Route (Bluetooth/Speaker/Earpiece)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp)
                     ) {
-                        InCallActionButton(
-                            icon = if (session.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                            label = if (session.isMuted) "Unmute" else "Mute",
-                            isActive = session.isMuted,
-                            activeColor = accentColor,
-                            onClick = { viewModel.toggleMute() }
+                        Icon(
+                            imageVector = Icons.Default.CallEnd,
+                            contentDescription = "End Call",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
-
-                        InCallActionButton(
-                            icon = Icons.Default.Dialpad,
-                            label = "Keypad",
-                            isActive = showDtmfKeypad,
-                            onClick = { showDtmfKeypad = true }
-                        )
-
-                        // ONE Speaker button for all three routes: a tap
-                        // cycles Earpiece → Loudspeaker → Bluetooth
-                        // (Bluetooth only while one is connected); a
-                        // long-press opens the route chooser instead.
-                        InCallActionButton(
-                            icon = routeIcon,
-                            label = routeLabel,
-                            isActive = currentAudioRoute == AudioDeviceRoute.BLUETOOTH || currentAudioRoute == AudioDeviceRoute.SPEAKERPHONE,
-                            activeColor = if (currentAudioRoute == AudioDeviceRoute.BLUETOOTH) Color(0xFF3B82F6) else accentColor,
-                            onClick = { viewModel.toggleAudioRoute() },
-                            onLongClick = { showRouteChooser = true }
-                        )
-                    }
-
-                    // Row 2: Hold | Record | Transfer
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        InCallActionButton(
-                            icon = if (session.isOnHold) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            label = if (session.isOnHold) "Unhold" else "Hold",
-                            isActive = session.isOnHold,
-                            activeColor = Color(0xFFF59E0B),
-                            onClick = { viewModel.toggleHold() }
-                        )
-
-                        InCallActionButton(
-                            icon = Icons.Default.FiberManualRecord,
-                            label = if (session.isRecording) "Stop Rec" else "Record",
-                            isActive = session.isRecording,
-                            activeColor = VoiphoneCallRed,
-                            onClick = { viewModel.toggleRecording() }
-                        )
-
-                        InCallActionButton(
-                            icon = Icons.Default.PhoneForwarded,
-                            label = "Transfer",
-                            isActive = false,
-                            onClick = { showTransferDialog = true }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "End Call",
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
-            }
-
-            // 3. Bottom: Prominent End Call Button
-            Surface(
-                shape = if (screenConfig.buttonShape == "RoundedSquare") RoundedCornerShape(22.dp) else CircleShape,
-                color = VoiphoneCallRed,
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .size(68.dp)
-                    .clickable { viewModel.endCall() }
-                    .testTag("end_call_button")
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = VoiphoneCallRed,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clickable { viewModel.endCall() }
+                        .testTag("end_call_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.CallEnd,
-                        contentDescription = "End Call",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CallEnd,
+                            contentDescription = "End Call",
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
                 }
             }
         }
-    }
-
-    if (showTransferDialog) {
-        CallTransferDialog(
-            onDismiss = { showTransferDialog = false },
-            onTransfer = { target, isAttended ->
-                viewModel.transferCall(target, isAttended)
-                showTransferDialog = false
-            }
-        )
     }
 
     if (showRouteChooser) {
@@ -449,6 +538,126 @@ private fun audioRouteLabel(route: AudioDeviceRoute): String = when (route) {
     AudioDeviceRoute.SPEAKERPHONE -> "Speaker"
     AudioDeviceRoute.WIRED_HEADSET -> "Headset"
     AudioDeviceRoute.EARPIECE -> "Earpiece"
+}
+
+/** The design's 6-button control grid, laid out per its arrangement. */
+@Composable
+private fun ControlGrid(
+    controls: List<ControlItem>,
+    arrangement: CallArrangement,
+    fg: Color,
+    sub: Color,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    when (arrangement) {
+        CallArrangement.CIRCLES_2COL -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+            ) {
+                controls.chunked(2).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        row.forEach { item ->
+                            ControlCircleButton(item = item, fg = fg, sub = sub)
+                        }
+                    }
+                }
+            }
+        }
+        CallArrangement.PILLS_3X2 -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+            ) {
+                controls.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        row.forEach { item ->
+                            ControlPillButton(item = item, fg = fg, sub = sub, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        CallArrangement.FROSTED_3X2 -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+            ) {
+                controls.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        row.forEach { item ->
+                            ControlCircleButton(item = item, fg = fg, sub = sub, frosted = true)
+                        }
+                    }
+                }
+            }
+        }
+        CallArrangement.BOTTOM_SHEET -> {
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = fg.copy(alpha = 0.10f),
+                modifier = modifier
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(fg.copy(alpha = 0.35f))
+                    )
+                    controls.chunked(3).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            row.forEach { item ->
+                                ControlCircleButton(item = item, fg = fg, sub = sub)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> {
+            // CIRCLES_3X2 (default): 2 rows x 3 columns of circles.
+            Column(
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = modifier
+            ) {
+                controls.chunked(3).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        row.forEach { item ->
+                            ControlCircleButton(item = item, fg = fg, sub = sub)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Long-press chooser for the Speaker button: jump straight to a
@@ -515,16 +724,20 @@ private fun AudioRouteChooserDialog(
 }
 
 @Composable
-private fun InCallActionButton(
-    icon: ImageVector,
-    label: String,
-    isActive: Boolean,
-    activeColor: Color = SteelBlue,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+private fun ControlCircleButton(
+    item: ControlItem,
+    fg: Color,
+    sub: Color,
+    frosted: Boolean = false,
+    size: Dp = 60.dp
 ) {
-    val buttonBg = if (isActive) activeColor else Color.White.copy(alpha = 0.15f)
-    val iconColor = Color.White
+    val buttonBg = if (item.isActive) item.activeColor
+        else if (frosted) Color.White.copy(alpha = 0.22f)
+        else fg.copy(alpha = 0.15f)
+    val iconColor = if (item.isActive) Color.White else fg
+    // Capture the long-press handler once (avoids a smart-cast on
+    // item.onLongClick inside the gesture lambda).
+    val longClick = item.onLongClick
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -534,21 +747,21 @@ private fun InCallActionButton(
             shape = CircleShape,
             color = buttonBg,
             modifier = Modifier
-                .size(60.dp)
+                .size(size)
                 .then(
-                    if (onLongClick != null) {
+                    if (longClick != null) {
                         // Long-press without the experimental
                         // combinedClickable API (see the v1.1.5 CI
                         // lesson): pointerInput + detectTapGestures,
                         // the pattern the dial-pad keys use.
                         Modifier.pointerInput(Unit) {
                             detectTapGestures(
-                                onTap = { onClick() },
-                                onLongPress = { onLongClick() }
+                                onTap = { item.onClick() },
+                                onLongPress = { longClick() }
                             )
                         }
                     } else {
-                        Modifier.clickable { onClick() }
+                        Modifier.clickable { item.onClick() }
                     }
                 )
         ) {
@@ -557,18 +770,67 @@ private fun InCallActionButton(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Icon(
-                    imageVector = icon,
-                    contentDescription = label,
+                    imageVector = item.icon,
+                    contentDescription = item.label,
                     tint = iconColor,
                     modifier = Modifier.size(26.dp)
                 )
             }
         }
         Text(
-            text = label,
-            color = if (isActive) activeColor else Color.White.copy(alpha = 0.8f),
+            text = item.label,
+            color = if (item.isActive) item.activeColor else sub,
             fontSize = 12.sp,
-            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+            fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Medium
         )
+    }
+}
+
+@Composable
+private fun ControlPillButton(
+    item: ControlItem,
+    fg: Color,
+    sub: Color,
+    modifier: Modifier = Modifier
+) {
+    val buttonBg = if (item.isActive) item.activeColor else fg.copy(alpha = 0.15f)
+    val contentColor = if (item.isActive) Color.White else fg
+    val longClick = item.onLongClick
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = buttonBg,
+        modifier = modifier
+            .height(56.dp)
+            .then(
+                if (longClick != null) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { item.onClick() },
+                            onLongPress = { longClick() }
+                        )
+                    }
+                } else {
+                    Modifier.clickable { item.onClick() }
+                }
+            )
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = item.label,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = item.label,
+                color = if (item.isActive) contentColor else sub,
+                fontSize = 11.sp,
+                fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Medium
+            )
+        }
     }
 }
