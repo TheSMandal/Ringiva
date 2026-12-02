@@ -94,6 +94,22 @@ class VoiphonePreferences(context: Context) {
     private val _selectedCountry = MutableStateFlow(loadSelectedCountry())
     val selectedCountry: StateFlow<CountryDialingInfo> = _selectedCountry.asStateFlow()
 
+    // Disabled SIP codecs (by SipCodec.id, e.g. "opus"). The Codecs screen
+    // lists only codecs the PJSIP engine reports; this set is what the engine
+    // is told to disable (priority 0) via codecSetPriority.
+    private val _disabledCodecIds = MutableStateFlow(loadDisabledCodecIds())
+    val disabledCodecIds: StateFlow<Set<String>> = _disabledCodecIds.asStateFlow()
+
+    fun setDisabledCodecIds(ids: Set<String>) {
+        _disabledCodecIds.value = ids.toSet()
+        prefs.edit().putStringSet("codec_disabled_ids", ids.toSet()).apply()
+    }
+
+    fun getDisabledCodecIds(): Set<String> = _disabledCodecIds.value
+
+    private fun loadDisabledCodecIds(): Set<String> =
+        prefs.getStringSet("codec_disabled_ids", emptySet())?.toSet() ?: emptySet()
+
     // Dialpad
     fun updateDialPadConfig(config: DialPadConfig) {
         _dialPadConfig.value = config
