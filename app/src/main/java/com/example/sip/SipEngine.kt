@@ -1,11 +1,15 @@
 package com.example.sip
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
+import com.example.BuildConfig
 import com.example.DeveloperConfig
 import com.example.data.VoiphoneDatabase
 import com.example.data.entity.CallRecordEntity
@@ -227,7 +231,8 @@ object SipEngine {
                     }
 
                     uaConfig.apply {
-                        userAgent = "Voiphone/2.0 (Android; Kotlin)"
+                        // Real app version from the build (was a hardcoded "Voiphone/2.0").
+                        userAgent = "Voiphone/${BuildConfig.VERSION_NAME} (Android; Kotlin)"
                         maxCalls = 4
                         try {
                             stunServer.add("stun.l.google.com:19302")
@@ -249,6 +254,14 @@ object SipEngine {
                 endpoint = ep
                 isInitialized = true
                 SipLogger.log(TAG, "Voiphone PJSIP Endpoint started successfully")
+
+                // Apply the persisted codec enable/disable state to the engine
+                // (codecs the engine does not report get no toggle).
+                try {
+                    applyCodecPriorities()
+                } catch (e: Throwable) {
+                    SipLogger.log(TAG, "Applying codec priorities after init failed: ${e.message}", true)
+                }
 
                 // Auto-register any active enabled accounts from Room database
                 engineScope.launch {
@@ -284,6 +297,7 @@ object SipEngine {
         registerCurrentThreadEx()
         val ep = endpoint ?: run {
             SipLogger.log(TAG, "addAccount failed: endpoint is null", true)
+            lastCallError = "PJSIP engine is not initialized."
             return false
         }
 
@@ -310,6 +324,26 @@ object SipEngine {
                 overridePassword
             } else {
                 KeystoreHelper.decrypt(account.passwordEncrypted)
+            }
+            // A stored (non-blank) password that decrypts to empty means the
+            // keystore key is gone (e.g. after a backup restore) — never
+            // register with an empty password and fail later with a bare 401.
+            // KeystoreHelper returns "" both for empty input and for any
+            // decryption failure, so a non-blank stored value decrypting to
+            // "" is the failure signal (an account saved with a genuinely
+            // empty password stores a blank value).
+            if (overridePassword.isNullOrBlank() && account.passwordEncrypted.isNotBlank() && password.isEmpty()) {
+                val msg = "Stored password unreadable — please re-enter it."
+                lastCallError = msg
+                SipLogger.log(TAG, "addAccount ${account.id}: stored password could not be decrypted; not registering", true)
+                setAccountStatus(account.id, "Password Unreadable")
+                engineScope.launch {
+                    try {
+                        VoiphoneDatabase.getInstance(appContext).sipAccountDao()
+                            .updateRegistrationStatus(account.id, "Password Unreadable", msg, 0, System.currentTimeMillis())
+                    } catch (_: Throwable) {}
+                }
+                return false
             }
 
             val acfg = AccountConfig().apply {
@@ -465,43 +499,11 @@ object SipEngine {
 
             val delegate = accountMap[chosenAcc.id]
             if (delegate == null) {
-                SipLogger.log(TAG, "[JNI-DIAGNOSTIC-WARN] Account delegate for ${chosenAcc.id} not found in PJSIP accountMap (size=${accountMap.size}). Launching safe fallback session", true)
-                val resolver = com.example.data.CallerIdResolver.getInstance(appContext)
-                val matched = if (targetName.isNotBlank()) null else resolver.resolve(dest)
-                val resolvedName = targetName.ifBlank { matched?.name ?: "" }
-                val identity = com.example.data.SipUriUtils.buildIdentity(
-                    rawName = resolvedName,
-                    rawNumberOrUri = dest,
-                    accountName = chosenAcc.accountName,
-                    resolvedContactName = resolvedName.takeIf { it.isNotBlank() }
-                )
-
-                val mockId = (1000..9999).random().toString()
-                val session = ActiveCallSession(
-                    callId = mockId,
-                    remoteName = identity.displayName,
-                    remoteNumber = identity.displayNumber.ifBlank { identity.displayName },
-                    remoteSipUri = destinationUri,
-                    accountName = chosenAcc.accountName,
-                    isIncoming = false,
-                    state = CallState.DIALING,
-                    startTimeMs = System.currentTimeMillis(),
-                    stats = CallQualityStats(
-                        codec = "G.711u",
-                        bitrate = "64 kbps",
-                        packetLossPct = 0.0f,
-                        jitterMs = 1.0f,
-                        rttMs = 25L,
-                        rtpStatus = "Calling (Direct)...",
-                        networkType = "Wi-Fi",
-                        audioRoute = "Earpiece"
-                    )
-                )
-                Handler(Looper.getMainLooper()).post {
-                    _activeCall.value = session
-                    startCallTimer()
-                }
-                return@runOnPjsipThreadAndWait true
+                // No fake dialing screen: without a live PJSIP account delegate
+                // there is no call. Fail so the UI shows the error toast.
+                SipLogger.log(TAG, "[JNI-DIAGNOSTIC-WARN] Account delegate for ${chosenAcc.id} not found in PJSIP accountMap (size=${accountMap.size}). Refusing to place call", true)
+                lastCallError = "SIP account is not registered. Please verify your credentials in Settings -> SIP Accounts."
+                return@runOnPjsipThreadAndWait false
             }
 
             val isAccValid = try { delegate.isValid } catch (t: Throwable) { false }
@@ -560,14 +562,22 @@ object SipEngine {
                     state = CallState.DIALING,
                     startTimeMs = System.currentTimeMillis(),
                     stats = CallQualityStats(
+                        // Nothing is measured yet: codec is still negotiating and
+                        // the numeric fields use -1 as the "no real sample yet"
+                        // sentinel (the stats poll replaces them with live RTCP
+                        // values once media is active). Network/audio route are
+                        // read from the system here, not assumed.
                         codec = "Negotiating...",
-                        bitrate = "64 kbps",
-                        packetLossPct = 0.0f,
-                        jitterMs = 1.0f,
-                        rttMs = 25L,
+                        bitrate = "—",
+                        packetLossPct = -1f,
+                        jitterMs = -1f,
+                        rttMs = -1L,
                         rtpStatus = "Dialing...",
-                        networkType = "Wi-Fi",
-                        audioRoute = "Earpiece"
+                        networkType = currentNetworkType(),
+                        audioRoute = currentAudioRouteName(),
+                        isEncrypted = false,
+                        encryptionType = "Unknown",
+                        rating = CallQualityRating.UNAVAILABLE
                     )
                 )
 
@@ -656,7 +666,7 @@ object SipEngine {
                     timestamp = incoming.startTimeMs,
                     durationSeconds = 0,
                     sipResponse = "603 Declined by user",
-                    transport = "UDP",
+                    transport = transportForAccount(incoming.accountName),
                     codec = incoming.stats.codec,
                     networkType = incoming.stats.networkType
                 )
@@ -760,24 +770,37 @@ object SipEngine {
     }
 
     fun transferCall(targetUri: String, isAttended: Boolean = false): Boolean {
-        val callIdInt = _activeCall.value?.callId?.toIntOrNull() ?: return false
-        val dest = targetUri.trim()
-        if (dest.isBlank()) return false
-        runOnPjsipThread {
-            registerCurrentThreadEx()
-            val call = callMap[callIdInt]
-            if (call != null) {
-                try {
-                    val prm = CallOpParam(true)
-                    val target = if (dest.startsWith("sip:")) dest else "sip:$dest"
-                    call.xfer(target, prm)
-                    SipLogger.log(TAG, "Call transferred to $target")
-                } catch (e: Throwable) {
-                    SipLogger.log(TAG, "transferCall error: ${e.message}", true)
-                }
-            }
+        // isAttended is accepted for API compatibility; only blind transfer is
+        // implemented (as before) — it is not used to claim success.
+        val callIdInt = _activeCall.value?.callId?.toIntOrNull() ?: run {
+            lastCallError = "No active call to transfer."
+            SipLogger.log(TAG, "transferCall failed: no active call", true)
+            return false
         }
-        return true
+        val dest = targetUri.trim()
+        if (dest.isBlank()) {
+            lastCallError = "Enter a transfer target."
+            return false
+        }
+        return runOnPjsipThreadAndWait {
+            registerCurrentThreadEx()
+            val call = callMap[callIdInt] ?: run {
+                lastCallError = "No active call to transfer."
+                SipLogger.log(TAG, "transferCall failed: call $callIdInt is not in callMap", true)
+                return@runOnPjsipThreadAndWait false
+            }
+            try {
+                val prm = CallOpParam(true)
+                val target = if (dest.startsWith("sip:")) dest else "sip:$dest"
+                call.xfer(target, prm)
+                SipLogger.log(TAG, "Call transferred to $target")
+                true
+            } catch (e: Throwable) {
+                lastCallError = "Call transfer failed: ${e.message ?: "Unknown error"}"
+                SipLogger.log(TAG, "transferCall error: ${e.message}", true)
+                false
+            }
+        } ?: false
     }
 
     fun sendDtmf(digit: String) {
@@ -864,8 +887,10 @@ object SipEngine {
                     callType = callType,
                     timestamp = session.startTimeMs,
                     durationSeconds = duration,
-                    sipResponse = if (duration > 0L) "200 OK" else reasonMsg.ifBlank { "Disconnected ($statusCode)" },
-                    transport = "UDP",
+                    // Real SIP status from the disconnect, never "200 OK"
+                    // synthesised from the call duration.
+                    sipResponse = if (statusCode > 0) "$statusCode $reasonMsg" else reasonMsg,
+                    transport = transportForAccount(session.accountName),
                     codec = session.stats.codec,
                     networkType = session.stats.networkType
                 )
@@ -921,13 +946,18 @@ object SipEngine {
 
     /**
      * Executes a real SIP registration test for [account], returns detailed report.
+     * Every reported field is measured, never fabricated: the IP comes from a
+     * real DNS lookup, the status code is the one PJSIP's onRegState persisted
+     * for this account, and there is no server banner because PJSIP does not
+     * expose one (the dialog hides the banner row when it is blank).
      */
     suspend fun testRegistration(
         account: SipAccountEntity,
         overridePassword: String? = null
     ): TestRegistrationReport =
         withContext(Dispatchers.IO) {
-            val host = account.sipServer.ifBlank { account.sipDomain }
+            val rawHost = account.sipServer.ifBlank { account.sipDomain }
+            val host = rawHost.substringBefore(":").trim()
             if (host.isBlank()) {
                 return@withContext TestRegistrationReport(
                     success = false,
@@ -935,11 +965,17 @@ object SipEngine {
                     reasonPhrase = "Configuration Error",
                     rttMs = 0,
                     resolvedIp = "None",
-                    serverBanner = "PJSIP 2.5",
+                    serverBanner = "",
                     transport = account.transport,
                     errorMessage = "SIP Server/Domain is empty"
                 )
             }
+
+            // Real DNS resolution (was: the hostname string reported as the IP).
+            val dns = DnsResolver.resolve(host)
+            val resolvedIp = dns.ipv4Addresses.firstOrNull()
+                ?: dns.ipv6Addresses.firstOrNull()
+                ?: "Unresolved"
 
             val startMs = System.currentTimeMillis()
             val added = addAccount(account, overridePassword)
@@ -954,60 +990,148 @@ object SipEngine {
             val rtt = System.currentTimeMillis() - startMs
             val isSuccess = finalStatus == "Registered"
 
+            // Real SIP response code: onRegState persists it as
+            // lastResponseCode for this account. 0 means no SIP response was
+            // received at all — reported as 0, never synthesised as 200/400.
+            delay(200L)
+            val realCode = try {
+                VoiphoneDatabase.getInstance(appContext).sipAccountDao()
+                    .getAccountById(account.id)?.lastResponseCode ?: 0
+            } catch (_: Throwable) {
+                0
+            }
+
             TestRegistrationReport(
                 success = isSuccess,
-                statusCode = if (isSuccess) 200 else 400,
+                statusCode = realCode,
                 reasonPhrase = finalStatus,
                 rttMs = rtt,
-                resolvedIp = host,
-                serverBanner = "PJSIP / Voiphone Native Stack",
+                resolvedIp = resolvedIp,
+                serverBanner = "",
                 transport = account.transport,
-                errorMessage = if (isSuccess) null else "Registration ended in state: $finalStatus"
+                errorMessage = if (isSuccess) {
+                    null
+                } else if (!added) {
+                    lastCallError ?: "Registration ended in state: $finalStatus"
+                } else if (dns.error != null && resolvedIp == "Unresolved") {
+                    "DNS resolution failed for $host: ${dns.error}"
+                } else {
+                    "Registration ended in state: $finalStatus"
+                }
             )
         }
 
-    fun triggerIncomingCall(
-        fromName: String,
-        fromNumber: String,
-        fromUri: String,
-        accountName: String = "Voiphone SIP"
-    ) {
-        val dummyCallId = (100..999).random().toString()
-        val resolver = com.example.data.CallerIdResolver.getInstance(appContext)
-        val matched = resolver.resolve(fromNumber) ?: resolver.resolve(fromUri)
-        val identity = com.example.data.SipUriUtils.buildIdentity(
-            rawName = fromName,
-            rawNumberOrUri = fromNumber.ifBlank { fromUri },
-            accountName = accountName,
-            resolvedContactName = matched?.name
-        )
+    /**
+     * The account's actual transport for call-history records ("Unknown" when
+     * the account is not loaded — never a hardcoded "UDP").
+     */
+    internal fun transportForAccount(accountName: String): String =
+        accountConfigs.values.firstOrNull { it.accountName == accountName }
+            ?.transport?.uppercase()?.takeIf { it.isNotBlank() } ?: "Unknown"
 
-        val session = ActiveCallSession(
-            callId = dummyCallId,
-            remoteName = identity.displayName,
-            remoteNumber = identity.displayNumber.ifBlank { identity.displayName },
-            remoteSipUri = fromUri,
-            accountName = accountName,
-            isIncoming = true,
-            state = CallState.INCOMING,
-            startTimeMs = System.currentTimeMillis(),
-            stats = CallQualityStats(
-                codec = "G.711 μ-law (PCMU)",
-                bitrate = "64 kbps",
-                packetLossPct = 0.0f,
-                jitterMs = 1.0f,
-                rttMs = 20L,
-                rtpStatus = "Incoming Call",
-                networkType = "Wi-Fi",
-                audioRoute = "Earpiece"
-            )
-        )
-        _incomingCall.value = session
-        com.example.service.VoipCallService.startServiceForIncomingCall(
-            appContext,
-            identity.displayNumber.ifBlank { identity.displayName },
-            identity.displayName,
-            accountName
-        )
+    /**
+     * Real current network transport from the system (Wi-Fi / Mobile Data /
+     * Ethernet), "—" when there is no active network. Used for call stats so
+     * the value is measured, not assumed.
+     */
+    internal fun currentNetworkType(): String {
+        if (!::appContext.isInitialized) return "—"
+        return try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork) ?: return "—"
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                else -> "—"
+            }
+        } catch (_: Throwable) {
+            "—"
+        }
+    }
+
+    /**
+     * Real current audio route from AudioManager (Speaker / Bluetooth /
+     * Earpiece), "—" when it cannot be determined.
+     */
+    internal fun currentAudioRouteName(): String {
+        if (!::audioManager.isInitialized) return "—"
+        return try {
+            when {
+                audioManager.isSpeakerphoneOn -> "Speaker"
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } -> "Bluetooth"
+                else -> "Earpiece"
+            }
+        } catch (_: Throwable) {
+            "—"
+        }
+    }
+
+    /**
+     * Lists ONLY the codecs the PJSIP engine actually reports via
+     * [Endpoint.codecEnum], applies the persisted enable/disable state to the
+     * engine via [Endpoint.codecSetPriority] (0 = disabled, otherwise a
+     * descending priority preserving the metadata order), and returns the
+     * applied list. Returns null when the endpoint is not running.
+     * A codec whose priority cannot be applied is left out of the returned
+     * list (its toggle disappears) and the failure is logged.
+     */
+    fun getEngineCodecs(): List<SipCodec>? {
+        return runOnPjsipThreadAndWait<List<SipCodec>?> {
+            registerCurrentThreadEx()
+            val ep = endpoint ?: return@runOnPjsipThreadAndWait null
+            val disabled = try {
+                com.example.data.preferences.VoiphonePreferences(appContext).getDisabledCodecIds()
+            } catch (_: Throwable) {
+                emptySet()
+            }
+            val reported = try {
+                val vec = ep.codecEnum()
+                val count = try { vec.size() } catch (_: Throwable) { 0 }
+                val ids = (0 until count).mapNotNull { i ->
+                    try { vec.get(i)?.codecId } catch (_: Throwable) { null }
+                }.filter { it.isNotBlank() }
+                ids
+            } catch (e: Throwable) {
+                SipLogger.log(TAG, "codecEnum failed: ${e.message}", true)
+                return@runOnPjsipThreadAndWait null
+            }
+            val pairs = reported.mapNotNull { engineId ->
+                val meta = CodecRegistry.metadataForEngineCodec(engineId)
+                if (meta == null) {
+                    SipLogger.log(TAG, "Codec $engineId reported by PJSIP has no metadata; leaving it at the engine default priority with no toggle", false)
+                    null
+                } else {
+                    meta to engineId
+                }
+            }.sortedBy { (meta, _) -> meta.priority }
+            val out = mutableListOf<SipCodec>()
+            for ((index, pair) in pairs.withIndex()) {
+                val (meta, engineId) = pair
+                val isEnabled = !disabled.contains(meta.id)
+                val priority: Short = if (isEnabled) {
+                    (100 - index).coerceAtLeast(1).toShort()
+                } else {
+                    0
+                }
+                try {
+                    ep.codecSetPriority(engineId, priority)
+                } catch (e: Throwable) {
+                    SipLogger.log(TAG, "codecSetPriority failed for $engineId: ${e.message}; removing its toggle", true)
+                    continue
+                }
+                out.add(meta.copy(isEnabled = isEnabled))
+            }
+            out
+        }
+    }
+
+    /**
+     * Re-applies the persisted codec enable/disable state to the engine.
+     * Call after endpoint init and whenever the toggles change.
+     */
+    fun applyCodecPriorities() {
+        getEngineCodecs()
     }
 }
