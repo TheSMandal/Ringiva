@@ -162,8 +162,14 @@ object RecordingManager {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val db = VoiphoneDatabase.getInstance(context)
+                        // Sweep (Fix 4): never store a raw SIP URI as
+                        // the caller name — a URI or a duplicate of the
+                        // number becomes the formatted +91 number.
+                        val cleanName = com.example.data.SipUriUtils.historyStoreName(
+                            recordingRemoteName, recordingRemoteNumber, null
+                        )
                         val entity = CallRecordingEntity(
-                            callerName = recordingRemoteName.ifBlank { recordingRemoteNumber },
+                            callerName = cleanName.ifBlank { recordingRemoteNumber },
                             callerNumber = recordingRemoteNumber,
                             filePath = file.absolutePath,
                             durationMs = (System.currentTimeMillis() - startTime).coerceAtLeast(0L),

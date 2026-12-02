@@ -39,6 +39,13 @@ interface ContactDao {
     @Query("UPDATE contacts SET isFavorite = :isFavorite WHERE id = :id")
     suspend fun setFavorite(id: Long, isFavorite: Boolean)
 
+    // One-time v1.1.9 migration: clear every favourite. The only
+    // favourites that ever existed came from the phone's STARRED sync
+    // (never from the user inside VoiPhone), so after the migration
+    // Favourites starts EMPTY, as the user asked.
+    @Query("UPDATE contacts SET isFavorite = 0")
+    suspend fun clearAllFavorites()
+
     @Query("UPDATE contacts SET isBlocked = :isBlocked WHERE id = :id")
     suspend fun setBlocked(id: Long, isBlocked: Boolean)
 }

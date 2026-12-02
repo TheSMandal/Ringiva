@@ -34,6 +34,7 @@ import com.example.data.preferences.CallGesture
 import com.example.data.preferences.CallScreenConfig
 import com.example.data.preferences.CallScreenDesign
 import com.example.data.preferences.CallScreenDesigns
+import com.example.data.preferences.EndButtonStyle
 import com.example.ui.components.SettingsIconCircle
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
@@ -49,17 +50,16 @@ fun CallScreenStudioScreen(
     modifier: Modifier = Modifier
 ) {
     val currentConfig by viewModel.callScreenConfig.collectAsState()
-    var draftConfig by remember(currentConfig) { mutableStateOf(currentConfig) }
     var previewState by remember { mutableStateOf(StudioPreviewState.INCOMING) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            draftConfig = draftConfig.copy(
+            viewModel.updateCallScreenConfig(currentConfig.copy(
                 backgroundType = "Image",
                 customImageUri = uri.toString()
-            )
+            ))
         }
     }
 
@@ -103,7 +103,7 @@ fun CallScreenStudioScreen(
                     TextButton(
                         onClick = {
                             // Reset to the SELECTED design's stock look.
-                            draftConfig = CallScreenConfig.forDesign(draftConfig.preset)
+                            viewModel.updateCallScreenConfig(CallScreenConfig.forDesign(currentConfig.preset))
                         }
                     ) {
                         Text("Reset", color = MaterialTheme.colorScheme.primary)
@@ -130,7 +130,7 @@ fun CallScreenStudioScreen(
                 colors = CardDefaults.cardColors(containerColor = Color.Black)
             ) {
                 StudioLivePreview(
-                    config = draftConfig,
+                    config = currentConfig,
                     state = previewState,
                     modifier = Modifier.fillMaxWidth().height(340.dp)
                 )
@@ -174,16 +174,16 @@ fun CallScreenStudioScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Tap a design to select it — the selected one is used for incoming, outgoing and active calls.",
+                    text = "Tap a design to select it — it applies immediately and is used for incoming, outgoing and active calls. No Apply step needed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 CallScreenDesigns.ALL.forEach { design ->
-                    val isSelected = draftConfig.preset == design.id
+                    val isSelected = currentConfig.preset == design.id
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { draftConfig = CallScreenConfig.forDesign(design.id) }
+                            .clickable { viewModel.updateCallScreenConfig(CallScreenConfig.forDesign(design.id)) }
                             .then(
                                 if (isSelected) Modifier.border(
                                     2.5.dp,
@@ -203,7 +203,7 @@ fun CallScreenStudioScreen(
                         ) {
                             DesignMiniPreview(
                                 design = design,
-                                modifier = Modifier.size(width = 64.dp, height = 104.dp)
+                                modifier = Modifier.size(width = 76.dp, height = 128.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -250,30 +250,30 @@ fun CallScreenStudioScreen(
                 )
 
                 TabRow(
-                    selectedTabIndex = when (draftConfig.backgroundType) {
+                    selectedTabIndex = when (currentConfig.backgroundType) {
                         "Gradient" -> 0
                         "Solid" -> 1
                         else -> 2
                     }
                 ) {
                     Tab(
-                        selected = draftConfig.backgroundType == "Gradient",
-                        onClick = { draftConfig = draftConfig.copy(backgroundType = "Gradient", gradientId = "design") },
+                        selected = currentConfig.backgroundType == "Gradient",
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Gradient", gradientId = "design")) },
                         text = { Text("Gradient") }
                     )
                     Tab(
-                        selected = draftConfig.backgroundType == "Solid",
-                        onClick = { draftConfig = draftConfig.copy(backgroundType = "Solid") },
+                        selected = currentConfig.backgroundType == "Solid",
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Solid")) },
                         text = { Text("Solid Color") }
                     )
                     Tab(
-                        selected = draftConfig.backgroundType == "Image",
-                        onClick = { draftConfig = draftConfig.copy(backgroundType = "Image") },
+                        selected = currentConfig.backgroundType == "Image",
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Image")) },
                         text = { Text("Gallery Photo") }
                     )
                 }
 
-                when (draftConfig.backgroundType) {
+                when (currentConfig.backgroundType) {
                     "Gradient" -> {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -283,9 +283,9 @@ fun CallScreenStudioScreen(
                             Card(
                                 modifier = Modifier
                                     .size(width = 100.dp, height = 54.dp)
-                                    .clickable { draftConfig = draftConfig.copy(gradientId = "design") }
+                                    .clickable { viewModel.updateCallScreenConfig(currentConfig.copy(gradientId = "design")) }
                                     .then(
-                                        if (draftConfig.gradientId == "design") Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                        if (currentConfig.gradientId == "design") Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                                         else Modifier
                                     ),
                                 shape = RoundedCornerShape(12.dp)
@@ -295,7 +295,7 @@ fun CallScreenStudioScreen(
                                         .fillMaxSize()
                                         .background(
                                             Brush.verticalGradient(
-                                                listOf(draftConfig.bgTop, draftConfig.bgBottom)
+                                                listOf(currentConfig.bgTop, currentConfig.bgBottom)
                                             )
                                         ),
                                     contentAlignment = Alignment.Center
@@ -310,11 +310,11 @@ fun CallScreenStudioScreen(
                                 }
                             }
                             gradients.forEach { (id, name) ->
-                                val isSelected = draftConfig.gradientId == id
+                                val isSelected = currentConfig.gradientId == id
                                 Card(
                                     modifier = Modifier
                                         .size(width = 100.dp, height = 54.dp)
-                                        .clickable { draftConfig = draftConfig.copy(gradientId = id) }
+                                        .clickable { viewModel.updateCallScreenConfig(currentConfig.copy(gradientId = id)) }
                                         .then(
                                             if (isSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                                             else Modifier
@@ -345,12 +345,12 @@ fun CallScreenStudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             solidColors.forEach { (hex, name) ->
-                                val isSelected = draftConfig.solidColorHex.equals(hex, ignoreCase = true)
+                                val isSelected = currentConfig.solidColorHex.equals(hex, ignoreCase = true)
                                 val col = try { Color(android.graphics.Color.parseColor(hex)) } catch (_: Throwable) { Color.Black }
                                 Card(
                                     modifier = Modifier
                                         .size(width = 100.dp, height = 54.dp)
-                                        .clickable { draftConfig = draftConfig.copy(solidColorHex = hex) }
+                                        .clickable { viewModel.updateCallScreenConfig(currentConfig.copy(solidColorHex = hex)) }
                                         .then(
                                             if (isSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                                             else Modifier
@@ -395,13 +395,13 @@ fun CallScreenStudioScreen(
                                 Text("Choose Photo from Phone Gallery")
                             }
 
-                            if (!draftConfig.customImageUri.isNullOrBlank()) {
+                            if (!currentConfig.customImageUri.isNullOrBlank()) {
                                 TextButton(
                                     onClick = {
-                                        draftConfig = draftConfig.copy(
+                                        viewModel.updateCallScreenConfig(currentConfig.copy(
                                             customImageUri = null,
                                             backgroundType = "Gradient"
-                                        )
+                                        ))
                                     }
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = null, tint = VoiphoneCallRed)
@@ -430,8 +430,8 @@ fun CallScreenStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = draftConfig.accentColorHex.isBlank(),
-                        onClick = { draftConfig = draftConfig.copy(accentColorHex = "") },
+                        selected = currentConfig.accentColorHex.isBlank(),
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(accentColorHex = "")) },
                         label = { Text("Stock") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -439,11 +439,11 @@ fun CallScreenStudioScreen(
                         )
                     )
                     accentColors.forEach { (hex, name) ->
-                        val isSelected = draftConfig.accentColorHex.equals(hex, ignoreCase = true)
+                        val isSelected = currentConfig.accentColorHex.equals(hex, ignoreCase = true)
                         val col = try { Color(android.graphics.Color.parseColor(hex)) } catch (_: Throwable) { Color.Gray }
                         FilterChip(
                             selected = isSelected,
-                            onClick = { draftConfig = draftConfig.copy(accentColorHex = hex) },
+                            onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(accentColorHex = hex)) },
                             label = { Text(name) },
                             leadingIcon = {
                                 Box(
@@ -485,8 +485,8 @@ fun CallScreenStudioScreen(
                         Pair("FullBleed", "Full-Bleed Photo")
                     ).forEach { (style, label) ->
                         FilterChip(
-                            selected = draftConfig.avatarStyle == style,
-                            onClick = { draftConfig = draftConfig.copy(avatarStyle = style) },
+                            selected = currentConfig.avatarStyle == style,
+                            onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(avatarStyle = style)) },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -507,8 +507,8 @@ fun CallScreenStudioScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(Pair("S", "Small"), Pair("M", "Medium"), Pair("L", "Large")).forEach { (size, label) ->
                         FilterChip(
-                            selected = draftConfig.nameSize == size,
-                            onClick = { draftConfig = draftConfig.copy(nameSize = size) },
+                            selected = currentConfig.nameSize == size,
+                            onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(nameSize = size)) },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -531,8 +531,8 @@ fun CallScreenStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = draftConfig.gestureOverride.isBlank(),
-                        onClick = { draftConfig = draftConfig.copy(gestureOverride = "") },
+                        selected = currentConfig.gestureOverride.isBlank(),
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(gestureOverride = "")) },
                         label = { Text("Stock") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -541,8 +541,8 @@ fun CallScreenStudioScreen(
                     )
                     CallGesture.entries.forEach { gesture ->
                         FilterChip(
-                            selected = draftConfig.gestureOverride == gesture.name,
-                            onClick = { draftConfig = draftConfig.copy(gestureOverride = gesture.name) },
+                            selected = currentConfig.gestureOverride == gesture.name,
+                            onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(gestureOverride = gesture.name)) },
                             label = { Text(gestureLabel(gesture)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -572,8 +572,8 @@ fun CallScreenStudioScreen(
                             Text("Displays 'via Alliance' badge on calls", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
-                            checked = draftConfig.showAccountBanner,
-                            onCheckedChange = { draftConfig = draftConfig.copy(showAccountBanner = it) }
+                            checked = currentConfig.showAccountBanner,
+                            onCheckedChange = { viewModel.updateCallScreenConfig(currentConfig.copy(showAccountBanner = it)) }
                         )
                     }
 
@@ -590,31 +590,13 @@ fun CallScreenStudioScreen(
                             Text("Shows raw sip: address under phone number", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
-                            checked = draftConfig.showSipUri,
-                            onCheckedChange = { draftConfig = draftConfig.copy(showSipUri = it) }
+                            checked = currentConfig.showSipUri,
+                            onCheckedChange = { viewModel.updateCallScreenConfig(currentConfig.copy(showSipUri = it)) }
                         )
                     }
                 }
             }
 
-            // 7. Save & Apply Button
-            Button(
-                onClick = {
-                    viewModel.updateCallScreenConfig(draftConfig)
-                    onBack()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(52.dp)
-                    .testTag("apply_call_screen_style_button")
-            ) {
-                Icon(Icons.Default.Check, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Apply Call Screen Style", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
         }
     }
 }
@@ -630,7 +612,14 @@ fun gestureLabel(gesture: CallGesture): String = when (gesture) {
     CallGesture.ANY_DIR -> "Swipe any direction"
 }
 
-/** Small phone mock of one design, for the Studio list rows. */
+/** Small phone mock of one design, for the Studio list rows. It
+ *  renders the design's REAL incoming layout in miniature — its own
+ *  background gradient, accent avatar, HD badge, and, at the bottom,
+ *  its REAL answer gesture (swipe-up circles, slider track, drag
+ *  pill, two buttons, drag-to-centre ring). That is what makes the
+ *  20 rows visibly different at a glance: before, every row showed
+ *  the same generic avatar + two buttons, so the previews all looked
+ *  almost the same. */
 @Composable
 private fun DesignMiniPreview(
     design: CallScreenDesign,
@@ -639,6 +628,7 @@ private fun DesignMiniPreview(
     val bgTop = CallScreenConfig.parseHexOr(design.bgTopHex, Color(0xFF101018))
     val bgBottom = CallScreenConfig.parseHexOr(design.bgBottomHex, Color(0xFF23232F))
     val fg = CallScreenConfig.parseHexOr(design.fgHex, Color.White)
+    val sub = CallScreenConfig.parseHexOr(design.subHex, Color.White.copy(alpha = 0.75f))
     val accent = CallScreenConfig.parseHexOr(design.accentHex, VoiphoneGreen)
     val decline = CallScreenConfig.parseHexOr(design.declineHex, VoiphoneCallRed)
     Box(
@@ -646,46 +636,227 @@ private fun DesignMiniPreview(
             .clip(RoundedCornerShape(10.dp))
             .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
             .padding(6.dp),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxSize()
         ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-                contentAlignment = Alignment.Center
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text("S", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            Text(
-                "Samim",
-                color = fg,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(decline),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(accent),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                    Text("S", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "Samim",
+                    color = fg,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                if (design.hasHdBadge) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = fg.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "HD",
+                            color = fg,
+                            fontSize = 7.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
+            MiniAnswerGesture(design = design, accent = accent, decline = decline, fg = fg, sub = sub)
+        }
+    }
+}
+
+/** The design's real answer gesture, drawn small for the list
+ *  preview. Non-interactive — a picture of the gesture, not the
+ *  gesture itself. */
+@Composable
+private fun MiniAnswerGesture(
+    design: CallScreenDesign,
+    accent: Color,
+    decline: Color,
+    fg: Color,
+    sub: Color
+) {
+    when (design.gesture) {
+        CallGesture.SLIDER -> {
+            // iPhone: slide-to-answer track with the thumb on the left.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(fg.copy(alpha = 0.15f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                        .align(Alignment.CenterStart),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(9.dp))
+                }
+            }
+        }
+        CallGesture.PILL_H, CallGesture.DRAG_H -> {
+            // Pixel / Xiaomi / Huawei / Honor: horizontal drag pill.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(fg.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.CallEnd, contentDescription = null, tint = decline, modifier = Modifier.size(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(fg.copy(alpha = 0.9f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null, tint = Color.DarkGray, modifier = Modifier.size(8.dp))
+                    }
+                    Icon(Icons.Default.Call, contentDescription = null, tint = accent, modifier = Modifier.size(10.dp))
+                }
+            }
+        }
+        CallGesture.TWO_BUTTONS -> {
+            // Nothing OS: tap ANSWER / DECLINE pills.
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(decline)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Decline", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Answer", color = Color.White, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        CallGesture.DRAG_CENTRE -> {
+            // Samsung One UI: centre ring with the two icons below it.
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .border(1.5.dp, fg.copy(alpha = 0.35f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("·", color = fg.copy(alpha = 0.6f), fontSize = 10.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(decline),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                    }
+                }
+            }
+        }
+        else -> {
+            // SWIPE_UP / DRAG_UP / ANY_DIR: up-arrow + answer/decline.
+            // PILL end style (OnePlus) shows pill buttons instead of
+            // circles, like the real panel.
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, tint = accent, modifier = Modifier.size(13.dp))
+                if (design.endStyle == EndButtonStyle.PILL) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(decline)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accent)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .background(decline),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .background(accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(8.dp))
+                        }
+                    }
                 }
             }
         }

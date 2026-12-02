@@ -52,7 +52,6 @@ object DeviceContactsHelper {
             ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
             ContactsContract.CommonDataKinds.Phone.NUMBER,
-            ContactsContract.CommonDataKinds.Phone.STARRED,
             ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID
         )
 
@@ -73,7 +72,6 @@ object DeviceContactsHelper {
                 val lookupIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)
                 val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
                 val numberIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val starredIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
                 val rawIdIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.RAW_CONTACT_ID)
 
                 while (c.moveToNext()) {
@@ -81,14 +79,17 @@ object DeviceContactsHelper {
                     val lookupKey = if (lookupIdx >= 0) c.getString(lookupIdx) else null
                     val rawName = if (nameIdx >= 0) c.getString(nameIdx) else null
                     val rawNumber = if (numberIdx >= 0) c.getString(numberIdx) else null
-                    val isStarred = if (starredIdx >= 0) c.getInt(starredIdx) == 1 else false
                     val rawContactId = if (rawIdIdx >= 0) c.getLong(rawIdIdx) else 0L
 
                     val name = rawName?.trim()?.ifBlank { "Contact" } ?: "Contact"
                     val number = rawNumber?.trim() ?: ""
 
-                    val dedupeKey = "$name|$number"
-                    if (number.length >= 3 && seenKeys.add(dedupeKey)) {
+                    // Dedupe by NORMALIZED number (digits + leading +):
+                    // the same person stored as "+91 76992 53606" and
+                    // "+917699253606" is ONE contact, not two cards.
+                    // The old key "$name|$number" kept both formats.
+                    val dedupeKey = SipUriUtils.normalizePhoneNumber(number)
+                    if (number.length >= 3 && dedupeKey.isNotBlank() && seenKeys.add(dedupeKey)) {
                         val (accType, accName) = if (rawContactId > 0) {
                             accountCache.getOrPut(rawContactId) {
                                 queryRawContactAccount(context, rawContactId)
@@ -101,7 +102,14 @@ object DeviceContactsHelper {
                                 id = 0,
                                 name = name,
                                 primaryNumber = number,
-                                isFavorite = isStarred,
+                                // NEVER from the phone's STARRED flag:
+                                // a contact starred in the phone's own
+                                // Contacts app is NOT a VoiPhone
+                                // favourite. App favourites are ONLY
+                                // what the user stars inside VoiPhone —
+                                // otherwise every fresh sync re-adds
+                                // auto-favourites, even after uninstall.
+                                isFavorite = false,
                                 avatarColorHex = avatarColor,
                                 isDeviceContact = true,
                                 deviceContactId = contactId,

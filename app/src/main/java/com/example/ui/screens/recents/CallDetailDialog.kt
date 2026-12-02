@@ -37,17 +37,21 @@ fun CallDetailDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            val formatted = com.example.data.SipUriUtils.formatDisplayNumber(call.callerNumber)
-            val displayName = call.callerName.ifBlank { formatted }
+            // Display-time sanitising (Fix 4): an already-stored row
+            // may carry a raw SIP URI as the name — show the +91
+            // number (or the saved name + number) instead.
+            val display = com.example.data.SipUriUtils.historyDisplay(
+                call.callerName, call.callerNumber, call.sipUri
+            )
             Column {
                 Text(
-                    text = displayName,
+                    text = display.name,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                if (displayName != formatted && formatted.isNotBlank()) {
+                if (display.number.isNotBlank() && display.number != display.name) {
                     Text(
-                        text = formatted,
+                        text = display.number,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -67,9 +71,9 @@ fun CallDetailDialog(
                 DetailRow("Transport", call.transport)
                 DetailRow("Audio Codec", call.codec)
                 DetailRow("Network", call.networkType)
-                if (call.sipUri.isNotBlank()) {
-                    DetailRow("SIP URI", call.sipUri)
-                }
+                // No raw SIP URI row: the user must never see a URI as
+                // caller information (Fix 4). The URI stays in the
+                // record for diagnostics, it just never reaches the UI.
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 

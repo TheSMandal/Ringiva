@@ -62,6 +62,41 @@ registration, calling, audio and call history on your phone.
   list (system picker), or your own audio file as a custom ringtone — plus
   the phone's default ringtone and Silent. The chosen sound really plays
   when a call comes in.
+- **Incoming caller name fixed** — an incoming call from an unsaved number
+  used to show the raw address (`<sip:9197…@10.22.254.2:5060>`) as the name.
+  Now it shows only the mobile number with +91; a saved number shows the
+  saved name + the number. The same fix covers the Recents list, the
+  call-detail dialog, the dial-tab recents, the recordings list, the
+  active/outgoing screen and the lock-screen notification — a raw SIP
+  address is never shown as a name anywhere. If your provider sends the
+  caller's name in the call (P-Asserted-Identity / Remote-Party-ID, the
+  CNAP name), VoiPhone shows it; saved name first, then the network name,
+  then the number. Alliance currently sends no name, so unsaved callers
+  show the number.
+- **Favourites start empty** — contacts starred in the phone's own Contacts
+  app no longer become VoiPhone favourites by themselves, and the same
+  person with the number written two ways no longer appears twice.
+  Favourites now hold only what you star inside VoiPhone. One-time
+  cleanup on this update clears the old auto-added favourites.
+- **Telecom account Fix now works** — the Reliable Incoming Calls screen
+  shows the real state: if the calling account is switched off in system
+  settings, Fix takes you to the exact system screen to switch it on;
+  if registration failed, it says why. The account is also re-registered
+  whenever the app comes to the foreground and after SIP registers.
+- **Call Screen Studio applies at once** — tapping a design now applies it
+  immediately (no Apply step, no lost choice when you go back). The 20
+  design previews now show each design's real answer gesture, and the
+  incoming screen shows the selected design's name, so designs are easy
+  to tell apart.
+- **Do Not Disturb works like the phone's** — DND now silences instead of
+  rejecting: with "Directly Reject" off (default), calls arrive silently
+  — no ring, no vibration, no pop-up, no screen wake — just a quiet
+  notification you can answer from; unanswered calls show as Missed.
+  Favourites still ring when allowed. Turn "Directly Reject" on and the
+  caller hears busy, as before. Blocked numbers are always rejected.
+- **Backspace verified** — the dial-pad backspace was checked against the
+  approved Vivo design in both modes: white outline tag + X in dark mode,
+  black outline in light mode. No change was needed.
 
 ## What's new in 1.1.8
 
@@ -81,9 +116,9 @@ registration, calling, audio and call history on your phone.
 |---|---|
 | Calling | SIP registration, direct dialling, full-screen incoming calls, 6 in-call buttons, call recording, call history, incoming-call ringtone (built-in, phone or custom) |
 | Dialler | Recents above a stable keypad, customizable dial pad, copy & paste, favourites & speed dial |
-| Call Screen Studio | 20 brand designs, background / accent / avatar / name-size customisation |
+| Call Screen Studio | 20 brand designs that apply instantly on tap, background / accent / avatar / name-size customisation |
 | Accounts & network | Multiple SIP accounts, STUN / TURN / ICE, Opus & G.711 codecs, echo cancellation |
-| Privacy & reliability | Blocked numbers, Do Not Disturb, reliable background incoming calls, diagnostics |
+| Privacy & reliability | Blocked numbers, Do Not Disturb (phone-like silence — no ring, no pop-up, Missed if unanswered), reliable background incoming calls, diagnostics |
 
 ### Calling
 

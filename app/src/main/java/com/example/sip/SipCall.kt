@@ -63,5 +63,13 @@ data class ActiveCallSession(
     val isOnHold: Boolean = false,
     val isRecording: Boolean = false,
     val recordingDurationMs: Long = 0L,
+    // DND silence (phone-like DND, rejectCalls=false): the call came
+    // through, but it must not ring, vibrate, wake the screen or
+    // pop up full-screen — a silent notification only. The flag
+    // travels with the session so every downstream alert path
+    // (ringtone, notification, full-screen launch, wake lock) can
+    // honour it. False for normal calls and for DND-rejected calls
+    // (those never become a session).
+    val isDndSilenced: Boolean = false,
     val stats: CallQualityStats = CallQualityStats()
 )

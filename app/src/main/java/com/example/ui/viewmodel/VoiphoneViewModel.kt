@@ -147,6 +147,42 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
+        // One-time v1.1.9 migration: clear the auto-favourites that
+        // came from the phone's STARRED sync (Fix 2). Runs once, before
+        // any sync can re-add anything — and the fixed sync never sets
+        // isFavorite from STARRED again, so Favourites stays EMPTY
+        // until the user stars someone inside VoiPhone.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (!preferences.isFavoriteAutoMigrationDone()) {
+                    db.contactDao().clearAllFavorites()
+                    preferences.markFavoriteAutoMigrationDone()
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Re-register the Telecom phone account when SIP registration
+        // comes up (Fix 3): SIP "Registered" and the Telecom account
+        // are two different things, and the account must exist for
+        // incoming calls to be routed to the app.
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastRegisteredFor: Long? = null
+            activeAccount.collect { acc ->
+                val key = if (acc?.status == "Registered") acc.id else null
+                if (key != null && key != lastRegisteredFor) {
+                    lastRegisteredFor = key
+                    try {
+                        val ctx = getApplication<Application>().applicationContext
+                        if (!com.example.telecom.TelecomManagerHelper.isPhoneAccountRegistered(ctx)) {
+                            com.example.telecom.TelecomManagerHelper.registerPhoneAccount(ctx)
+                        }
+                    } catch (_: Throwable) {}
+                } else if (key == null) {
+                    lastRegisteredFor = null
+                }
+            }
+        }
+
         // Auto-sync phone address book if permission is granted
         if (com.example.data.DeviceContactsHelper.hasContactsPermission(application)) {
             syncDeviceContacts()

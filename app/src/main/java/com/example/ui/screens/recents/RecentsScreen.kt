@@ -121,7 +121,14 @@ fun RecentsScreen(
                     CallHistoryItem(
                         call = call,
                         onClick = { selectedCallForDetail = call },
-                        onCallClick = { viewModel.makeCall(call.callerNumber, call.callerName) }
+                        onCallClick = {
+                            // Never pass a raw SIP URI as the display
+                            // name for the redial.
+                            val display = com.example.data.SipUriUtils.historyDisplay(
+                                call.callerName, call.callerNumber, call.sipUri
+                            )
+                            viewModel.makeCall(call.callerNumber, display.name)
+                        }
                     )
                 }
             }
@@ -134,17 +141,21 @@ fun RecentsScreen(
             onDismiss = { selectedCallForDetail = null },
             onCallAgain = {
                 selectedCallForDetail = null
-                viewModel.makeCall(call.callerNumber, call.callerName)
+                val display = com.example.data.SipUriUtils.historyDisplay(
+                    call.callerName, call.callerNumber, call.sipUri
+                )
+                viewModel.makeCall(call.callerNumber, display.name)
             },
             onAddContact = {
                 val callToSave = selectedCallForDetail
                 selectedCallForDetail = null
                 if (callToSave != null) {
-                    val initialName = if (callToSave.callerName.isNotBlank() && callToSave.callerName != callToSave.callerNumber && callToSave.callerName != "Unknown") {
-                        callToSave.callerName
-                    } else {
-                        ""
-                    }
+                    // Pre-fill a real name only — a URI or a number
+                    // never belongs in the name field.
+                    val display = com.example.data.SipUriUtils.historyDisplay(
+                        callToSave.callerName, callToSave.callerNumber, callToSave.sipUri
+                    )
+                    val initialName = if (display.number.isNotBlank()) display.name else ""
                     contactToSaveFromRecents = ContactEntity(
                         name = initialName,
                         primaryNumber = callToSave.callerNumber,
@@ -154,7 +165,10 @@ fun RecentsScreen(
             },
             onBlockNumber = {
                 selectedCallForDetail = null
-                viewModel.blockNumber(call.callerNumber, call.callerName)
+                val display = com.example.data.SipUriUtils.historyDisplay(
+                    call.callerName, call.callerNumber, call.sipUri
+                )
+                viewModel.blockNumber(call.callerNumber, display.name)
             },
             onDelete = {
                 selectedCallForDetail = null
@@ -189,6 +203,13 @@ fun CallHistoryItem(
 ) {
     val timeStr = remember(call.timestamp) {
         SimpleDateFormat("h:mm a • MMM d", Locale.getDefault()).format(Date(call.timestamp))
+    }
+    // Display-time sanitising (Fix 4): already-stored rows may carry a
+    // raw SIP URI as the name — derive it from the stored number/URI
+    // instead. Unsaved: ONLY the +91 number. Saved: name (+ number is
+    // shown on the Dial tab's row, not here).
+    val displayName = remember(call) {
+        com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri).name
     }
     val isMissedOrRejected = call.callType == "Missed" || call.callType == "Rejected" || call.callType == "Failed"
 
@@ -244,7 +265,7 @@ fun CallHistoryItem(
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = call.callerName.ifBlank { call.callerNumber },
+                        text = displayName,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isMissedOrRejected) VoiphoneCallRed else MaterialTheme.colorScheme.onSurface

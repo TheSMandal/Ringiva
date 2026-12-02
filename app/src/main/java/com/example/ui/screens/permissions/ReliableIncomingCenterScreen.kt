@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.telecom.TelecomManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,9 +115,16 @@ fun ReliableIncomingCenterScreen(
 
     // 6. Telecom phone account: is our self-managed account actually
     // registered (and enabled) with the system Telecom service?
-    val isTelecomAccountOk = remember(refreshTick) {
-        TelecomManagerHelper.isPhoneAccountRegistered(context)
+    // The state distinguishes MISSING (never registered) from DISABLED
+    // (registered but switched off in system Settings — only the user
+    // can switch it back on) so Fix can do the right thing.
+    val telecomState = remember(refreshTick) {
+        TelecomManagerHelper.getPhoneAccountState(context)
     }
+    val isTelecomAccountOk = telecomState is TelecomManagerHelper.PhoneAccountState.Registered
+    // Last Fix result, shown until the next re-check: a failed Fix
+    // must say so instead of silently leaving the old error.
+    var telecomFixResult by remember { mutableStateOf<String?>(null) }
 
     // 7. Background keep-alive service: is the foreground service
     // that holds the SIP stack open actually running in this process?
@@ -265,9 +273,44 @@ fun ReliableIncomingCenterScreen(
             description = "VoiPhone's calling account must be registered with the system so incoming calls are routed to the app.",
             icon = Icons.Default.PhoneAndroid,
             isOk = isTelecomAccountOk,
-            failureReason = "Calling account is not registered with the system",
+            failureReason = when (val state = telecomState) {
+                is TelecomManagerHelper.PhoneAccountState.Disabled ->
+                    "Calling account is registered but switched off — open system call settings and enable VoiPhone"
+                is TelecomManagerHelper.PhoneAccountState.Failed ->
+                    "Registration failed: ${state.reason}"
+                else -> telecomFixResult
+                    ?: "Calling account is not registered with the system"
+            },
             fixAction = {
-                TelecomManagerHelper.registerPhoneAccount(context)
+                when (telecomState) {
+                    // Disabled cannot be fixed by re-registering: only
+                    // the user can enable it, in the system call
+                    // settings where the account lives.
+                    is TelecomManagerHelper.PhoneAccountState.Disabled -> {
+                        try {
+                            context.startActivity(Intent(TelecomManager.ACTION_SHOW_CALL_SETTINGS))
+                        } catch (_: Exception) {
+                            try {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    // Missing / failed: re-register, re-check the real
+                    // state, and refresh this screen so the row shows
+                    // Ready on success — or the real reason on failure.
+                    else -> {
+                        val ok = TelecomManagerHelper.registerPhoneAccount(context)
+                        telecomFixResult = if (ok) {
+                            null
+                        } else {
+                            "Registration failed — tap Fix to try again"
+                        }
+                        refreshTick++
+                    }
+                }
             }
         ),
         ReliableStatusItem(

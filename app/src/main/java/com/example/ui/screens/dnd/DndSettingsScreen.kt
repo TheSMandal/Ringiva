@@ -193,7 +193,7 @@ fun DndSettingsScreen(
                         SettingsIconCircle(icon = Icons.Default.CallEnd)
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Directly Reject (Busy Here 486)", fontSize = 14.sp)
-                            Text("Sends SIP 486 Busy response instead of silent ringing", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Off: calls arrive silently like the phone's DND — no ring, no pop-up, unanswered shows as Missed. On: caller hears busy.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = currentConfig.rejectCalls,

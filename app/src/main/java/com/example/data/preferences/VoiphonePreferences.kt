@@ -178,6 +178,17 @@ class VoiphonePreferences(context: Context) {
         )
     }
 
+    // One-time v1.1.9 favourites migration: clear every favourite once.
+    // The only favourites that ever existed came from the phone's
+    // STARRED sync — the user never starred anything inside VoiPhone —
+    // so after the migration Favourites starts EMPTY, as he asked.
+    fun isFavoriteAutoMigrationDone(): Boolean =
+        prefs.getBoolean("fav_migrated_no_autofav", false)
+
+    fun markFavoriteAutoMigrationDone() {
+        prefs.edit().putBoolean("fav_migrated_no_autofav", true).apply()
+    }
+
     // Dialpad
     fun updateDialPadConfig(config: DialPadConfig) {
         _dialPadConfig.value = config

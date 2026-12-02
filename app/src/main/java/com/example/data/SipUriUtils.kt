@@ -152,21 +152,187 @@ object SipUriUtils {
     }
 
     /**
+     * True when a string looks like a SIP URI in ANY form — with or
+     * without angle brackets, with or without the "sip:" prefix, quoted
+     * or bare. PJSIP hands the same caller in different forms
+     * ("sip:9197...@10.22.254.2:5060" vs "<sip:9197...@10.22.254.2:5060>"),
+     * so an exact-equality check is not enough: strip brackets/quotes
+     * first, then reject anything that still contains "sip:", "@" or
+     * brackets. A real person's name never contains those.
+     */
+    fun looksLikeSipUri(candidate: String): Boolean {
+        val s = candidate.trim().trim('"', '\'', '<', '>', ' ')
+        if (s.isEmpty()) return false
+        val lower = s.lowercase()
+        return lower.contains("sip:") || lower.contains("sips:") ||
+            s.contains("@") || s.contains("<") || s.contains(">")
+    }
+
+    /**
+     * True when two strings are the SAME phone number in different
+     * formats ("+91 97756 63225" vs "919775663225" vs "9775663225").
+     * Compares digits only, ignoring a leading + and a country-code
+     * prefix (last 10 digits). Blank/non-numeric strings never match
+     * — "Voiphone" vs "SIP Call Service" are two different labels,
+     * not one number shown twice.
+     */
+    fun samePhoneNumber(a: String, b: String): Boolean {
+        val da = normalizePhoneNumber(a).trimStart('+')
+        val db = normalizePhoneNumber(b).trimStart('+')
+        if (da.isBlank() || db.isBlank()) return false
+        if (da == db) return true
+        return da.length >= 10 && db.length >= 10 && da.takeLast(10) == db.takeLast(10)
+    }
+
+    /**
+     * Name to STORE in call history for a call: never a SIP URI, never
+     * a duplicate of the number. Prefers a real name, then the saved
+     * contact's name, then the formatted number.
+     */
+    fun historyStoreName(candidateName: String, number: String, resolvedContactName: String?): String {
+        val formatted = formatDisplayNumber(number)
+        val candidate = candidateName.trim()
+        val candidateIsRealName = candidate.isNotBlank() && !looksLikeSipUri(candidate) &&
+            (formatted.isBlank() ||
+                (!samePhoneNumber(candidate, formatted) && candidate != formatted))
+        if (candidateIsRealName) return candidate
+        if (!resolvedContactName.isNullOrBlank() && !looksLikeSipUri(resolvedContactName)) {
+            return resolvedContactName
+        }
+        return formatted.ifBlank { candidate.ifBlank { number } }
+    }
+
+    /** Display lines for one stored history record. Unsaved callers show
+     *  ONLY the formatted number, once (number = "" means "no second
+     *  line"); saved callers show name + formatted number. A stored URI
+     *  as the name (old records) is sanitised here, so already-stored
+     *  rows display correctly without rewriting the database. */
+    data class HistoryDisplay(val name: String, val number: String)
+
+    fun historyDisplay(storedName: String, storedNumber: String, storedUri: String = ""): HistoryDisplay {
+        val formatted = formatDisplayNumber(storedNumber.ifBlank { storedUri })
+        val name = storedName.trim()
+        val isRealName = name.isNotBlank() && !looksLikeSipUri(name) &&
+            (formatted.isBlank() ||
+                (!samePhoneNumber(name, formatted) && name != formatted))
+        return if (isRealName) {
+            HistoryDisplay(name, formatted)
+        } else {
+            HistoryDisplay(
+                name = formatted.ifBlank {
+                    if (looksLikeSipUri(name)) "Unknown" else name.ifBlank { "Unknown" }
+                },
+                number = ""
+            )
+        }
+    }
+
+    /** Display lines for a call NOTIFICATION (incoming + active). Same
+     *  rule as the incoming screen: a raw SIP URI is never a name.
+     *  Unsaved -> title = ONLY the formatted +91 number, number = ""
+     *  (the builder then shows "Incoming VoIP call" as the body, no
+     *  duplicate number line); saved -> title = name, number =
+     *  formatted +91 number. A non-numeric label that is not a URI
+     *  ("Voiphone") is kept as-is — it is a real label, not a number
+     *  shown twice. CNAP/network names follow the same precedence as
+     *  buildIdentity (they arrive already resolved in `name`). */
+    data class NotificationDisplay(val title: String, val number: String)
+
+    fun notificationDisplay(name: String, number: String): NotificationDisplay {
+        val cleanName = name.trim()
+        val formatted = formatDisplayNumber(number)
+        val isRealName = cleanName.isNotBlank() && !looksLikeSipUri(cleanName) &&
+            (formatted.isBlank() ||
+                (!samePhoneNumber(cleanName, formatted) && cleanName != formatted))
+        return if (isRealName) {
+            NotificationDisplay(cleanName, formatted)
+        } else if (formatted.isNotBlank()) {
+            NotificationDisplay(formatted, "")
+        } else if (cleanName.isNotBlank() && !looksLikeSipUri(cleanName)) {
+            NotificationDisplay(cleanName, "")
+        } else {
+            NotificationDisplay("", "")
+        }
+    }
+
+    /**
+     * Display name from the network-provided identity headers of an
+     * incoming INVITE — P-Asserted-Identity and Remote-Party-ID (the
+     * CNAP name: the name the caller's operator holds for the number).
+     * Returns the quoted display name, or null when neither header
+     * carries one. A header without a display name (bare URI), or a
+     * call marked private (Privacy: id/header/user), yields null — the
+     * caller then falls back to the From name / formatted number.
+     * The name only appears if the SIP provider actually sends it;
+     * Alliance currently sends no name at all, so this returns null
+     * for those calls and nothing is faked.
+     */
+    fun extractNetworkDisplayName(rawSipMessage: String?): String? {
+        if (rawSipMessage.isNullOrBlank()) return null
+        // Unfold continuation lines, then scan headers.
+        val lines = rawSipMessage.split("\r\n", "\n")
+        val unfolded = mutableListOf<String>()
+        for (line in lines) {
+            if ((line.startsWith(" ") || line.startsWith("\t")) && unfolded.isNotEmpty()) {
+                unfolded[unfolded.lastIndex] = unfolded.last() + " " + line.trim()
+            } else {
+                unfolded.add(line)
+            }
+        }
+        // Privacy: id/header/user means the caller asked for the
+        // identity to be withheld — do not show a network name.
+        val privacyRestricted = unfolded.any { line ->
+            val lower = line.lowercase()
+            lower.startsWith("privacy:") &&
+                ("id" in lower || "header" in lower || "user" in lower)
+        }
+        if (privacyRestricted) return null
+        for (header in listOf("p-asserted-identity:", "remote-party-id:")) {
+            val line = unfolded.firstOrNull { it.lowercase().startsWith(header) } ?: continue
+            val value = line.substringAfter(":", "").trim()
+            if (value.isEmpty()) continue
+            val name = extractEmbeddedName(value)
+            if (!name.isNullOrBlank() && !looksLikeSipUri(name)) return name
+        }
+        return null
+    }
+
+    /**
      * Builds a clean display identity without duplicating labels.
      */
     fun buildIdentity(
         rawName: String?,
         rawNumberOrUri: String,
         accountName: String? = null,
-        resolvedContactName: String? = null
+        resolvedContactName: String? = null,
+        // Network-provided display name (CNAP): P-Asserted-Identity /
+        // Remote-Party-ID from the INVITE, when the provider sends one.
+        networkDisplayName: String? = null
     ): CallerIdentity {
         val extractedUser = extractUserOrNumber(rawNumberOrUri)
         val formattedNumber = formatDisplayNumber(extractedUser)
-        val domain = extractDomain(rawNumberOrUri)
 
-        val embeddedName = extractEmbeddedName(rawNumberOrUri) ?: rawName?.trim()?.takeIf { it.isNotBlank() }
-        val nameCandidate = resolvedContactName?.trim()?.takeIf { it.isNotBlank() }
-            ?: embeddedName?.takeIf { it != extractedUser && it != rawNumberOrUri && !it.startsWith("sip:", ignoreCase = true) }
+        // The embedded name may sit in the URI ("\"Samim Mandal\" <sip:...>")
+        // OR in the contact header itself — try both, and never accept a
+        // URI-looking string as a name (see looksLikeSipUri).
+        val embeddedName = extractEmbeddedName(rawNumberOrUri)
+            ?: rawName?.let { extractEmbeddedName(it) }
+            ?: rawName?.trim()?.takeIf { it.isNotBlank() && !looksLikeSipUri(it) }
+        // Precedence (CNAP rules): saved contact name first, then the
+        // network-provided display name (P-Asserted-Identity /
+        // Remote-Party-ID), then the From display name, then the
+        // formatted +91 number.
+        val nameCandidate = resolvedContactName?.trim()
+            ?.takeIf { it.isNotBlank() && !looksLikeSipUri(it) }
+            ?: networkDisplayName?.trim()
+                ?.takeIf { it.isNotBlank() && !looksLikeSipUri(it) }
+            ?: embeddedName?.takeIf { candidate ->
+                val stripped = candidate.trim().trim('"', '\'', '<', '>', ' ')
+                stripped.isNotBlank() &&
+                    stripped != extractedUser &&
+                    stripped != rawNumberOrUri.trim().trim('"', '\'', '<', '>', ' ') &&
+                    !looksLikeSipUri(candidate)
+            }
 
         val isKnown = resolvedContactName != null && resolvedContactName.isNotBlank()
 
@@ -176,11 +342,12 @@ object SipUriUtils {
             formattedNumber.ifBlank { extractedUser.ifBlank { "Unknown Caller" } }
         }
 
-        // Secondary line: Only show formatted number if primary is a distinct name
+        // Secondary line: only the formatted number, and only when the
+        // primary line is a real name. An unsaved caller shows ONLY the
+        // number (the primary line already is the number) — no domain,
+        // no URI, no duplicate second line.
         val secondaryLine = if (!nameCandidate.isNullOrBlank() && formattedNumber != primaryName) {
             formattedNumber
-        } else if (domain != null) {
-            domain
         } else {
             ""
         }

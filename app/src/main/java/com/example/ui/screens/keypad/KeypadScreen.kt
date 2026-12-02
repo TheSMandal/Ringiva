@@ -244,7 +244,12 @@ fun KeypadScreen(
                                     call = call,
                                     isDarkTheme = isDarkTheme,
                                     onClick = {
-                                        viewModel.makeCall(call.callerNumber, call.callerName)
+                                        // Never pass a raw SIP URI as the
+                                        // display name for the redial.
+                                        val display = com.example.data.SipUriUtils.historyDisplay(
+                                            call.callerName, call.callerNumber, call.sipUri
+                                        )
+                                        viewModel.makeCall(call.callerNumber, display.name)
                                     },
                                     onInfoClick = {
                                         selectedCallForDetail = call
@@ -667,17 +672,21 @@ fun KeypadScreen(
             onDismiss = { selectedCallForDetail = null },
             onCallAgain = {
                 selectedCallForDetail = null
-                viewModel.makeCall(call.callerNumber, call.callerName)
+                val display = com.example.data.SipUriUtils.historyDisplay(
+                    call.callerName, call.callerNumber, call.sipUri
+                )
+                viewModel.makeCall(call.callerNumber, display.name)
             },
             onAddContact = {
                 val callToSave = selectedCallForDetail
                 selectedCallForDetail = null
                 if (callToSave != null) {
-                    val initialName = if (callToSave.callerName.isNotBlank() && callToSave.callerName != callToSave.callerNumber && callToSave.callerName != "Unknown") {
-                        callToSave.callerName
-                    } else {
-                        ""
-                    }
+                    // Pre-fill a real name only — a URI or a number
+                    // never belongs in the name field.
+                    val display = com.example.data.SipUriUtils.historyDisplay(
+                        callToSave.callerName, callToSave.callerNumber, callToSave.sipUri
+                    )
+                    val initialName = if (display.number.isNotBlank()) display.name else ""
                     contactToSaveFromRecents = ContactEntity(
                         name = initialName,
                         primaryNumber = callToSave.callerNumber,
@@ -687,7 +696,10 @@ fun KeypadScreen(
             },
             onBlockNumber = {
                 selectedCallForDetail = null
-                viewModel.blockNumber(call.callerNumber, call.callerName)
+                val display = com.example.data.SipUriUtils.historyDisplay(
+                    call.callerName, call.callerNumber, call.sipUri
+                )
+                viewModel.blockNumber(call.callerNumber, display.name)
             },
             onDelete = {
                 selectedCallForDetail = null
@@ -822,6 +834,13 @@ fun RecentCallRow(
 
     val isMissed = call.callType == "Missed" || call.callType == "Rejected" || call.callType == "Failed"
     val titleColor = if (isMissed) VivoMissedRed else MaterialTheme.colorScheme.onSurface
+    // Display-time sanitising (Fix 4): already-stored rows may carry a
+    // raw SIP URI as the name — derive the lines from the stored
+    // number/URI instead. Unsaved: ONLY the +91 number, shown once
+    // (number = "" hides the second line). Saved: name + number.
+    val display = remember(call) {
+        com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri)
+    }
     val (arrow, arrowColor) = when {
         isMissed -> "↘" to VivoMissedRed
         call.callType == "Incoming" -> "↙" to VivoCallGreen
@@ -854,7 +873,7 @@ fun RecentCallRow(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = call.callerName.ifBlank { call.callerNumber },
+                    text = display.name,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = titleColor,
@@ -862,34 +881,42 @@ fun RecentCallRow(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (badge != null) {
-                        Box(
-                            modifier = Modifier
-                                .background(
-                                    VivoCallGreen.copy(alpha = 0.12f),
-                                    RoundedCornerShape(3.dp)
+                // Second line only for a saved caller (name + number).
+                // An unsaved caller shows the number once, on the main
+                // line — never duplicated below. The HD/VoLTE badge
+                // still shows on its own when there is no second line.
+                if (display.number.isNotBlank() || badge != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (badge != null) {
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        VivoCallGreen.copy(alpha = 0.12f),
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = badge,
+                                    fontSize = 7.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VivoCallGreen
                                 )
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
+                            }
+                        }
+                        if (display.number.isNotBlank()) {
                             Text(
-                                text = badge,
-                                fontSize = 7.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = VivoCallGreen
+                                text = display.number,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Text(
-                        text = call.callerNumber,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 

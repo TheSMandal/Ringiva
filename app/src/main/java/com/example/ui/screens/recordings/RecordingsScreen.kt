@@ -176,6 +176,12 @@ fun RecordingCard(
         val durSec = recording.durationMs / 1000
         String.format("%02d:%02d", durSec / 60, durSec % 60)
     }
+    // Sweep (Fix 4): a recording's stored caller name may be a raw SIP
+    // URI (recorded before the storage fix). Sanitise at display time:
+    // unsaved -> only the +91 number once; saved -> name + number.
+    val display = remember(recording) {
+        com.example.data.SipUriUtils.historyDisplay(recording.callerName, recording.callerNumber)
+    }
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -211,12 +217,16 @@ fun RecordingCard(
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = recording.callerName.ifBlank { recording.callerNumber },
+                        text = display.name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "$durStr • $dateStr",
+                        text = if (display.number.isNotBlank()) {
+                            "${display.number} • $durStr • $dateStr"
+                        } else {
+                            "$durStr • $dateStr"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

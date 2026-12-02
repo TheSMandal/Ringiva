@@ -14,16 +14,54 @@ import com.example.service.VoipConnectionService
 object TelecomManagerHelper {
     private const val ACCOUNT_ID = "VoiphonePhoneAccount"
 
+    /** The real state of our self-managed phone account, so the UI can
+     *  tell the user exactly what is wrong instead of one generic line:
+     *  MISSING = never registered (or registration failed), DISABLED =
+     *  registered but switched off in system Settings (only the user
+     *  can switch it back on), FAILED = registration threw (reason
+     *  carried), REGISTERED = present and enabled. */
+    sealed interface PhoneAccountState {
+        data object Registered : PhoneAccountState
+        data object Missing : PhoneAccountState
+        data object Disabled : PhoneAccountState
+        data class Failed(val reason: String) : PhoneAccountState
+    }
+
+    fun getPhoneAccountState(context: Context): PhoneAccountState {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return PhoneAccountState.Failed("Android version below 8.0")
+        }
+        return try {
+            val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                ?: return PhoneAccountState.Failed("Telecom service unavailable")
+            val account = telecomManager.getPhoneAccount(getPhoneAccountHandle(context))
+            when {
+                account == null -> PhoneAccountState.Missing
+                !account.isEnabled -> PhoneAccountState.Disabled
+                else -> PhoneAccountState.Registered
+            }
+        } catch (e: Exception) {
+            PhoneAccountState.Failed(e.message ?: "Unknown error")
+        }
+    }
+
     fun getPhoneAccountHandle(context: Context): PhoneAccountHandle {
         val componentName = ComponentName(context, VoipConnectionService::class.java)
         return PhoneAccountHandle(componentName, ACCOUNT_ID)
     }
 
-    fun registerPhoneAccount(context: Context) {
+    /**
+     * (Re-)register the self-managed phone account. Returns true when
+     * the account is registered AND enabled afterwards, false otherwise
+     * — the old version swallowed every failure silently (Log.e only),
+     * so tapping Fix could do nothing and the error stayed. Callers
+     * that need the reason should use [getPhoneAccountState] after.
+     */
+    fun registerPhoneAccount(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                    ?: return
+                    ?: return false
                 val handle = getPhoneAccountHandle(context)
 
                 try {
@@ -50,28 +88,20 @@ object TelecomManagerHelper {
                     .build()
 
                 telecomManager.registerPhoneAccount(account)
+                // Re-check: registration can silently leave the account
+                // disabled (user switched it off before), which a
+                // re-register cannot fix — only the user can enable it.
+                return getPhoneAccountState(context) == PhoneAccountState.Registered
             } catch (e: Exception) {
                 android.util.Log.e("TelecomManagerHelper", "Failed to register phone account: ${e.message}")
+                return false
             }
         }
+        return false
     }
 
-    /**
-     * Real state for the Reliable Incoming Calls center: is our
-     * self-managed phone account actually registered with Telecom
-     * (and enabled)? False when registerPhoneAccount never ran, was
-     * unregistered, or the user disabled the account in Settings.
-     */
     fun isPhoneAccountRegistered(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        return try {
-            val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-                ?: return false
-            val account = telecomManager.getPhoneAccount(getPhoneAccountHandle(context))
-            account != null && account.isEnabled
-        } catch (_: Exception) {
-            false
-        }
+        return getPhoneAccountState(context) == PhoneAccountState.Registered
     }
 
     fun reportIncomingCall(context: Context, number: String, name: String, callId: Int = -1) {

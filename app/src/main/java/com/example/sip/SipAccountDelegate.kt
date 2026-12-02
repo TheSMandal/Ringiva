@@ -7,6 +7,7 @@ import com.example.data.VoiphoneDatabase
 import com.example.data.entity.CallRecordEntity
 import com.example.data.entity.ContactEntity
 import com.example.data.entity.SipAccountEntity
+import com.example.data.preferences.DndConfig
 import com.example.data.preferences.VoiphonePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,20 @@ class SipAccountDelegate(
         val callId = prm.callId
         log("onIncomingCall received from PJSIP: callId=$callId for account $accountId", false)
 
+        // CNAP: read the network-provided caller name from the INVITE
+        // headers (P-Asserted-Identity / Remote-Party-ID) NOW.
+        // prm.rdata wraps native memory that may be freed once this
+        // callback returns — the work below is posted async to the
+        // pjsip thread — so copy the name out as a plain String here.
+        // Null when the provider sends no name (Alliance sends none),
+        // and nothing is faked: the caller then falls back to the
+        // From name / formatted +91 number.
+        val networkDisplayName = try {
+            com.example.data.SipUriUtils.extractNetworkDisplayName(prm.rdata?.wholeMsg)
+        } catch (_: Throwable) {
+            null
+        }
+
         try {
             val call = SipCallDelegate(
                 acct = this,
@@ -101,17 +116,24 @@ class SipAccountDelegate(
                             rawName = remoteContact,
                             rawNumberOrUri = remoteUri,
                             accountName = accountEntity.accountName,
-                            resolvedContactName = matchedContact?.name
+                            resolvedContactName = matchedContact?.name,
+                            networkDisplayName = networkDisplayName
                         )
 
-                        // B6: enforce Blocked Numbers + DND BEFORE any ringing or
-                        // alerting. No 180 Ringing, no session, no ringtone, no
-                        // Telecom report for a blocked/DND call — answer
-                        // 486 Busy Here instead and record it as rejected.
-                        // The call stays in callMap: onCallState(DISCONNECTED)
-                        // removes it and deletes the native object, exactly
-                        // like any other ended call.
-                        val blockReason = resolveBlockReason(remoteUri, remoteContact, matchedContact)
+                        // DND decision (phone-like DND, user 2026-12-02):
+                        // rejectCalls=false (default) = SILENCE, not
+                        // rejection — the call comes through silently
+                        // (no ringtone/vibration, no full-screen, no
+                        // wake; silent notification only; unanswered =
+                        // Missed). rejectCalls=true = 486 Busy Here.
+                        // Blocked numbers always win over DND.
+                        val dndConfig = try {
+                            VoiphonePreferences(appContext).dndConfig.value
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val blockReason = resolveBlockReason(remoteUri, remoteContact, matchedContact, dndConfig)
+                        val dndSilenced = isDndSilenced(dndConfig, matchedContact)
                         if (blockReason != null) {
                             log("Incoming call from $remoteUri rejected ($blockReason): answering 486 Busy Here", false)
                             try {
@@ -145,6 +167,7 @@ class SipAccountDelegate(
                             isIncoming = true,
                             state = CallState.INCOMING,
                             startTimeMs = System.currentTimeMillis(),
+                            isDndSilenced = dndSilenced,
                             stats = CallQualityStats(
                                 codec = "Negotiating...",
                                 packetLossPct = null,
@@ -156,22 +179,36 @@ class SipAccountDelegate(
                             )
                         )
 
-                        SipEngine.acquireIncomingWakeLock()
+                        // A DND-silenced call must NOT wake the screen:
+                        // the incoming wake lock is FULL_WAKE_LOCK +
+                        // ACQUIRE_CAUSES_WAKEUP, so acquiring it would
+                        // light the display — the opposite of DND.
+                        if (!dndSilenced) {
+                            SipEngine.acquireIncomingWakeLock()
+                        }
                         Handler(Looper.getMainLooper()).post {
                             SipEngine.setIncomingCallSession(session)
-                            // Alert background service and Telecom
+                            // Alert background service and Telecom.
+                            // Silenced calls skip the Telecom report:
+                            // addNewIncomingCall would show the system's
+                            // full-screen incoming UI — the silent
+                            // notification (built by VoipCallService from
+                            // the silenced flag) is the only alert.
                             com.example.service.VoipCallService.startServiceForIncomingCall(
                                 appContext,
                                 identity.displayNumber.ifBlank { identity.displayName },
                                 identity.displayName,
-                                accountEntity.accountName
+                                accountEntity.accountName,
+                                dndSilenced
                             )
-                            com.example.telecom.TelecomManagerHelper.reportIncomingCall(
-                                appContext,
-                                identity.displayNumber.ifBlank { identity.displayName },
-                                identity.displayName,
-                                callId
-                            )
+                            if (!dndSilenced) {
+                                com.example.telecom.TelecomManagerHelper.reportIncomingCall(
+                                    appContext,
+                                    identity.displayNumber.ifBlank { identity.displayName },
+                                    identity.displayName,
+                                    callId
+                                )
+                            }
                         }
                     } catch (e: Throwable) {
                         log("Error handling incoming call: ${e.message}", true)
@@ -185,21 +222,49 @@ class SipAccountDelegate(
 
     /**
      * B6: returns "Blocked" or "DND" when this incoming call must be
-     * rejected before any ringing, or null when it may proceed.
-     * Blocked always wins over the DND favourites exception.
+     * rejected with 486 Busy Here before any ringing, or null when it
+     * may proceed. Blocked always wins over DND. DND rejects ONLY when
+     * the user switched "Directly Reject (Busy Here 486)" on
+     * (rejectCalls=true); with rejectCalls=false (default) a DND call
+     * is NOT rejected — it comes through silenced instead (see
+     * [isDndSilenced]). The favourites exception applies only when
+     * allowFavorites is on.
      */
     private fun resolveBlockReason(
         remoteUri: String,
         remoteContact: String,
-        matchedContact: ContactEntity?
+        matchedContact: ContactEntity?,
+        dndConfig: DndConfig?
     ): String? {
         if (isBlockedCaller(remoteUri, remoteContact)) return "Blocked"
-        if (isDndActive()) {
+        if (isDndActive(dndConfig)) {
             // DND allow-favourites exception: a favourite contact still rings.
-            if (matchedContact?.isFavorite == true) return null
-            return "DND"
+            if (dndConfig?.allowFavorites == true && matchedContact?.isFavorite == true) return null
+            if (dndConfig?.rejectCalls == true) return "DND"
+            // Silence mode: let the call through silenced.
+            return null
         }
         return null
+    }
+
+    /**
+     * Phone-like DND silence (user decision, 2026-12-02): DND is
+     * active, rejectCalls is OFF (default), and the caller is not a
+     * favourite (when allowFavorites is on). The call is let through
+     * with isDndSilenced=true on the session: no ringtone/vibration
+     * (per the silenceRingtone/silenceVibration flags), no
+     * full-screen UI, no screen wake, silent notification only. If
+     * unanswered it is recorded as a Missed call by the engine's
+     * normal disconnect path — never "Rejected"/486.
+     */
+    private fun isDndSilenced(
+        dndConfig: DndConfig?,
+        matchedContact: ContactEntity?
+    ): Boolean {
+        if (!isDndActive(dndConfig)) return false
+        if (dndConfig?.rejectCalls == true) return false
+        if (dndConfig?.allowFavorites == true && matchedContact?.isFavorite == true) return false
+        return true
     }
 
     /**
@@ -265,22 +330,17 @@ class SipAccountDelegate(
     /**
      * B6: DND is active when enabled, and — when a schedule is set —
      * only inside the configured window (overnight windows wrap past
-     * midnight). Read synchronously from SharedPreferences; a read
-     * failure treats DND as off.
+     * midnight). The config is read once per incoming call by the
+     * caller and passed in; a null config treats DND as off.
      */
-    private fun isDndActive(): Boolean {
-        val config = try {
-            VoiphonePreferences(appContext).dndConfig.value
-        } catch (e: Throwable) {
-            log("DND config read failed (${e.message}); DND treated as off", true)
-            return false
-        }
-        if (!config.isEnabled) return false
-        if (!config.scheduled) return true
+    private fun isDndActive(config: DndConfig?): Boolean {
+        val c = config ?: return false
+        if (!c.isEnabled) return false
+        if (!c.scheduled) return true
         val now = Calendar.getInstance()
         val nowMinutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val startMinutes = config.startHour * 60 + config.startMinute
-        val endMinutes = config.endHour * 60 + config.endMinute
+        val startMinutes = c.startHour * 60 + c.startMinute
+        val endMinutes = c.endHour * 60 + c.endMinute
         if (startMinutes == endMinutes) return true
         return if (startMinutes < endMinutes) {
             nowMinutes in startMinutes until endMinutes

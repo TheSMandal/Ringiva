@@ -132,6 +132,16 @@ fun IncomingCallScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                // The selected design's name, so the active design is
+                // identifiable on a real incoming call at a glance
+                // (Studio fix: without it, the SWIPE_UP designs differ
+                // only in background hue + accent, which look alike).
+                Text(
+                    text = "${design.brand} · ${design.os}",
+                    color = sub,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
 
             // 2. Middle Section: Avatar & Caller ID (per design)
@@ -139,7 +149,12 @@ fun IncomingCallScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                val initial = identity.displayName.take(1).uppercase().ifBlank { "?" }
+                // Avatar initial: the first letter or digit of the
+                // display name — never a URI character. For an unsaved
+                // caller the name IS the +91 number, so the initial is
+                // its first digit (never "<" from a raw SIP URI).
+                val initial = identity.displayName.firstOrNull { it.isLetterOrDigit() }
+                    ?.uppercaseChar()?.toString() ?: "?"
                 val avatarColor = try {
                     Color(android.graphics.Color.parseColor(identity.avatarColorHex))
                 } catch (_: Throwable) {
@@ -256,14 +271,12 @@ fun IncomingCallScreen(
                         )
                     }
 
-                    if (screenConfig.showSipUri && session.remoteSipUri.isNotBlank()) {
-                        Text(
-                            text = session.remoteSipUri,
-                            color = sub.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
+                    // The raw SIP URI is NEVER shown on the incoming
+                    // screen — not even when the Studio's "show SIP
+                    // URI" option is on. An unsaved caller shows only
+                    // the +91 number; a saved caller shows name +
+                    // number. (The URI still lives in the session for
+                    // diagnostics, it just never reaches this UI.)
                 }
             }
 
@@ -613,8 +626,11 @@ private fun SwipeUpAnswer(
             .padding(horizontal = 24.dp, vertical = 20.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, tint = sub, modifier = Modifier.size(28.dp))
-            Text(hint, color = sub, fontSize = 13.sp)
+            // Accent-coloured (not muted) so the answer area carries
+            // the design's brand colour — one more visible difference
+            // between the otherwise identical SWIPE_UP designs.
+            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+            Text(hint, color = accent, fontSize = 13.sp)
         }
         Row(
             modifier = Modifier.fillMaxWidth(),

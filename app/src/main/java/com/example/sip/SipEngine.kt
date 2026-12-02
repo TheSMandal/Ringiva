@@ -901,11 +901,14 @@ object SipEngine {
             val key = "${incoming.callId}-${incoming.startTimeMs}"
             if (recordedCallHistoryKeys.add(key)) {
                 val resolver = com.example.data.CallerIdResolver.getInstance(appContext)
-                val finalName = if (incoming.remoteName.isNotBlank() && incoming.remoteName != incoming.remoteNumber) {
-                    incoming.remoteName
-                } else {
-                    resolver.resolve(incoming.remoteNumber)?.name ?: incoming.remoteName.ifBlank { incoming.remoteNumber }
-                }
+                // Never store a raw SIP URI as the caller name (PJSIP
+                // hands the URI in bracketed/unbracketed forms) and
+                // never store the number twice as name + number.
+                val finalName = com.example.data.SipUriUtils.historyStoreName(
+                    incoming.remoteName,
+                    incoming.remoteNumber,
+                    resolver.resolve(incoming.remoteNumber)?.name
+                )
                 val record = CallRecordEntity(
                     callerName = finalName,
                     callerNumber = incoming.remoteNumber,
@@ -1167,11 +1170,13 @@ object SipEngine {
                 }
 
                 val resolver = com.example.data.CallerIdResolver.getInstance(appContext)
-                val finalName = if (session.remoteName.isNotBlank() && session.remoteName != session.remoteNumber) {
-                    session.remoteName
-                } else {
-                    resolver.resolve(session.remoteNumber)?.name ?: session.remoteName.ifBlank { session.remoteNumber }
-                }
+                // Never store a raw SIP URI as the caller name (see
+                // historyStoreName) and never store the number twice.
+                val finalName = com.example.data.SipUriUtils.historyStoreName(
+                    session.remoteName,
+                    session.remoteNumber,
+                    resolver.resolve(session.remoteNumber)?.name
+                )
                 val record = CallRecordEntity(
                     callerName = finalName,
                     callerNumber = session.remoteNumber,

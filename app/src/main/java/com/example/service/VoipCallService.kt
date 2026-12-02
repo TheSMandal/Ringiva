@@ -50,6 +50,10 @@ class VoipCallService : Service() {
         private const val TAG = "VoipCallService"
         const val CHANNEL_INCOMING_CALLS = "voiphone_incoming_calls"
         const val CHANNEL_ACTIVE_CALL = "voiphone_active_call"
+        // DND-silenced incoming calls: low importance, no sound, no
+        // vibration, no full-screen intent — the call waits quietly in
+        // the shade until the user answers or it becomes a Missed call.
+        const val CHANNEL_SILENT_CALLS = "voiphone_silent_calls"
         const val NOTIFICATION_ID_CALL = 1001
 
         const val ACTION_START_CALL = "com.example.action.START_CALL"
@@ -77,12 +81,22 @@ class VoipCallService : Service() {
             }
         }
 
-        fun startServiceForIncomingCall(context: Context, number: String, name: String, accountName: String) {
+        fun startServiceForIncomingCall(
+            context: Context,
+            number: String,
+            name: String,
+            accountName: String,
+            // DND silence (phone-like DND, rejectCalls=false): the
+            // service must not ring, vibrate, wake or pop up for this
+            // call — a silent notification only.
+            silenced: Boolean = false
+        ) {
             val intent = Intent(context, VoipCallService::class.java).apply {
                 action = ACTION_INCOMING_CALL
                 putExtra("number", number)
                 putExtra("name", name)
                 putExtra("accountName", accountName)
+                putExtra("dnd_silenced", silenced)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -158,6 +172,19 @@ class VoipCallService : Service() {
                 setShowBadge(false)
             }
             nm.createNotificationChannel(activeChannel)
+
+            val silentChannel = NotificationChannel(
+                CHANNEL_SILENT_CALLS,
+                "Voiphone Silenced Calls (DND)",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Quiet notifications for calls arriving while Do Not Disturb is on — no sound, no vibration, no pop-up"
+                enableVibration(false)
+                setSound(null, null)
+                setShowBadge(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(silentChannel)
         }
     }
 
@@ -214,15 +241,55 @@ class VoipCallService : Service() {
         }
     }
 
+    /**
+     * DND silence mode (rejectCalls=false): how a silenced call alerts
+     * follows the DND silence flags. Both on (default) = nothing at
+     * all — no sound, no vibration. Ringtone silenced but vibration
+     * allowed = vibration only. Vibration silenced but ringtone
+     * allowed = ringtone without vibration. Any failure fails SILENT:
+     * a DND call must never ring because of an error.
+     */
+    private fun ringDndSilencedSound() {
+        try {
+            val prefs = com.example.data.preferences.VoiphonePreferences(applicationContext)
+            val dnd = prefs.dndConfig.value
+            if (dnd.silenceRingtone && dnd.silenceVibration) return
+            if (!dnd.silenceRingtone) {
+                val uri = com.example.audio.resolveRingtoneUri(
+                    applicationContext, prefs.ringtoneConfig.value
+                )
+                if (uri != null) {
+                    ringtonePlayer.startRinging(uri.toString(), withVibration = !dnd.silenceVibration)
+                } else {
+                    ringtonePlayer.startRinging(withVibration = !dnd.silenceVibration)
+                }
+            } else {
+                ringtonePlayer.startVibrationOnly()
+            }
+        } catch (_: Exception) {
+            // Fail silent.
+        }
+    }
+
     private fun observeCallStates() {
         serviceScope.launch {
             sipEngine.incomingCall.collectLatest { incoming ->
                 if (incoming != null) {
                     hasCallStarted = true
-                    ringIncomingCallSound()
-                    val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
-                    safeStartForeground(notif, true)
-                    launchFullScreenIncomingCall(incoming.callId)
+                    if (incoming.isDndSilenced) {
+                        // Phone-like DND: no ring (per the silence
+                        // flags), no full-screen launch, no wake —
+                        // a silent notification only. Answer/Decline
+                        // stay available on the notification itself.
+                        ringDndSilencedSound()
+                        val notif = buildSilentIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
+                        safeStartForeground(notif, true)
+                    } else {
+                        ringIncomingCallSound()
+                        val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
+                        safeStartForeground(notif, true)
+                        launchFullScreenIncomingCall(incoming.callId)
+                    }
                 } else {
                     ringtonePlayer.stopRinging()
                     fullScreenLaunchedForCallId = null
@@ -276,22 +343,42 @@ class VoipCallService : Service() {
                 hasCallStarted = true
                 val number = intent.getStringExtra("number") ?: "Unknown"
                 val name = intent.getStringExtra("name") ?: number
-                val notif = buildActiveCallNotification(name, "Calling $number...", 0, false)
+                // Never show a raw SIP URI as the title: an outgoing
+                // call to a bare SIP address sanitises to its user part.
+                val safeName = if (com.example.data.SipUriUtils.looksLikeSipUri(name)) {
+                    com.example.data.SipUriUtils.formatDisplayNumber(number)
+                } else {
+                    name
+                }
+                // Pass the RAW number (not a "Calling ..." display
+                // string) so the builder's sanitiser sees a real
+                // number; the title comes from safeName either way.
+                val notif = buildActiveCallNotification(safeName, number, 0, false)
                 safeStartForeground(notif, true)
             }
             ACTION_INCOMING_CALL -> {
                 hasCallStarted = true
-                val number = intent.getStringExtra("number") ?: "Unknown"
-                val name = intent.getStringExtra("name") ?: "VoIP Caller"
-                val notif = buildIncomingCallNotification(name, number)
+                val number = intent.getStringExtra("number") ?: ""
+                val name = intent.getStringExtra("name") ?: ""
+                // Same DND-silence branch as the incoming collector:
+                // a silenced call gets the quiet notification and NO
+                // full-screen launch.
+                val silenced = intent.getBooleanExtra("dnd_silenced", false)
+                val notif = if (silenced) {
+                    buildSilentIncomingCallNotification(name, number)
+                } else {
+                    buildIncomingCallNotification(name, number)
+                }
                 safeStartForeground(notif, true)
-                // Same direct launch as the incoming collector (guarded
-                // by call id, so the two paths never double-launch).
-                // The session may not be set yet when the service is
-                // started; fall back to the number as the guard key.
-                launchFullScreenIncomingCall(
-                    sipEngine.incomingCall.value?.callId ?: "number:$number"
-                )
+                if (!silenced) {
+                    // Same direct launch as the incoming collector (guarded
+                    // by call id, so the two paths never double-launch).
+                    // The session may not be set yet when the service is
+                    // started; fall back to the number as the guard key.
+                    launchFullScreenIncomingCall(
+                        sipEngine.incomingCall.value?.callId ?: "number:$number"
+                    )
+                }
             }
             ACTION_ANSWER -> {
                 sipEngine.answerIncomingCall()
@@ -353,13 +440,12 @@ class VoipCallService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val formattedNumber = com.example.data.SipUriUtils.formatDisplayNumber(number)
-        val displayTitle = name.ifBlank { formattedNumber.ifBlank { "Incoming Call" } }
-        val displayText = if (displayTitle != formattedNumber && formattedNumber.isNotBlank()) {
-            "Incoming call • $formattedNumber"
-        } else {
-            "Incoming VoIP call"
-        }
+        // Fix 4 (notifications): never trust `name` blindly — it can
+        // still carry a raw SIP URI (old sessions, intent extras).
+        // Unsaved -> title is ONLY the formatted +91 number, body is
+        // "Incoming VoIP call" (no duplicate number line); saved ->
+        // title is the name, body is "Incoming call • +91 number".
+        val (displayTitle, displayText) = incomingTitleAndText(name, number)
 
         return NotificationCompat.Builder(this, CHANNEL_INCOMING_CALLS)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -370,6 +456,66 @@ class VoipCallService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setFullScreenIntent(fullScreenPending, true)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPending)
+            .build()
+    }
+
+    /** Shared title/body for both incoming builders (loud + DND
+     *  silent): the sanitised identity from Fix 4 — never a URI. */
+    private fun incomingTitleAndText(name: String, number: String): Pair<String, String> {
+        val display = com.example.data.SipUriUtils.notificationDisplay(name, number)
+        val title = display.title.ifBlank { display.number.ifBlank { "Incoming Call" } }
+        val text = if (display.number.isNotBlank()) {
+            "Incoming call • ${display.number}"
+        } else {
+            "Incoming VoIP call"
+        }
+        return title to text
+    }
+
+    /**
+     * DND-silenced incoming call (phone-like DND, rejectCalls=false):
+     * the SAME sanitised title/body as the loud incoming notification,
+     * but on the low-importance silent channel, with NO full-screen
+     * intent (tapping opens the app normally) and NO heads-up — the
+     * call waits quietly in the shade. Answer/Decline actions stay,
+     * so the user can still take the call. If unanswered it is
+     * recorded as a Missed call by the engine, never "Rejected".
+     */
+    private fun buildSilentIncomingCallNotification(name: String, number: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 11, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val answerIntent = Intent(this, VoipCallService::class.java).apply { action = ACTION_ANSWER }
+        val answerPending = PendingIntent.getService(
+            this, 1, answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val rejectIntent = Intent(this, VoipCallService::class.java).apply { action = ACTION_REJECT }
+        val rejectPending = PendingIntent.getService(
+            this, 2, rejectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val (displayTitle, displayText) = incomingTitleAndText(name, number)
+
+        return NotificationCompat.Builder(this, CHANNEL_SILENT_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(displayTitle)
+            .setContentText(displayText)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openPending)
+            .setOngoing(true)
+            .setSilent(true)
             .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", rejectPending)
             .build()
@@ -399,9 +545,15 @@ class VoipCallService : Service() {
         val secs = duration % 60
         val durText = String.format("%02d:%02d", mins, secs)
 
+        // Fix 4 (notifications): same rule as the incoming builder —
+        // a raw SIP URI is never the title; unsaved callers show only
+        // the formatted +91 number, saved callers show their name.
+        val display = com.example.data.SipUriUtils.notificationDisplay(name, number)
+        val title = display.title.ifBlank { display.number.ifBlank { "Ongoing Call" } }
+
         return NotificationCompat.Builder(this, CHANNEL_ACTIVE_CALL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(name.ifBlank { number })
+            .setContentTitle(title)
             .setContentText("Ongoing Call • $durText ${if (isMuted) "(Muted)" else ""}")
             .setContentIntent(openPending)
             .setOngoing(true)

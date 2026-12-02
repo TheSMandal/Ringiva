@@ -428,6 +428,19 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    // Re-register the Telecom phone account whenever the app comes to
+    // the foreground (Fix 3): the account can go missing if the system
+    // drops it, and SIP "Registered" alone does not bring it back.
+    // Cheap no-op when it is already registered and enabled.
+    override fun onResume() {
+        super.onResume()
+        try {
+            if (!com.example.telecom.TelecomManagerHelper.isPhoneAccountRegistered(this)) {
+                com.example.telecom.TelecomManagerHelper.registerPhoneAccount(this)
+            }
+        } catch (_: Throwable) {}
+    }
 }
 
 /**
