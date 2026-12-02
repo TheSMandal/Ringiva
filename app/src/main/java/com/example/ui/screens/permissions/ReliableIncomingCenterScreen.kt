@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.sip.NetworkMonitoringManager
+import com.example.ui.components.SettingsIconCircle
+import com.example.ui.theme.SteelGreenDark
+import com.example.ui.theme.SteelGreenTint
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
@@ -318,11 +321,13 @@ fun ReliableIncomingCenterScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = item.icon,
-                                contentDescription = null,
-                                tint = if (item.isOk) VoiphoneGreen else Color(0xFFF59E0B),
-                                modifier = Modifier.size(24.dp)
+                            // FIX 4: each status icon is wrapped in the
+                            // 40dp circle, tinted by status (green ok /
+                            // amber not-ok).
+                            SettingsIconCircle(
+                                icon = item.icon,
+                                backgroundColor = if (item.isOk) SteelGreenTint else Color(0xFFF59E0B).copy(alpha = 0.12f),
+                                iconTint = if (item.isOk) SteelGreenDark else Color(0xFFD97706)
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(

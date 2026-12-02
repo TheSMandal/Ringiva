@@ -8,47 +8,47 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * Dark Mode:
- * Pure black background (#000000), surface (#121212), rounded cards (#1C1C1E),
- * white primary text (#FFFFFF), subtle gray secondary text (#8E8E93),
- * vibrant VoIPhone green accent (#22C55E).
+ * Dark Mode — Vivo Stock Dark (v15):
+ * Pure black background (#000000), pure black surface (#000000), white
+ * primary text (#FFFFFF), muted grey secondary text (#9CA3AF), dark
+ * divider (#262626), Vivo call green accent (#41C364).
  */
 private val DarkColorScheme = darkColorScheme(
-    primary = VoiphoneGreen,
+    primary = VivoCallGreen,
     onPrimary = Color.White,
-    primaryContainer = VoiphoneGreenDark,
-    onPrimaryContainer = Color.White,
-    secondary = VoiphoneGreenLight,
+    primaryContainer = VivoToggleOnBgDark,
+    onPrimaryContainer = VivoCallGreenLight,
+    secondary = VivoCallGreenLight,
     onSecondary = Color.Black,
-    background = VoiphoneDarkBg,
-    onBackground = VoiphoneDarkTextPrimary,
-    surface = VoiphoneDarkSurface,
-    onSurface = VoiphoneDarkTextPrimary,
-    surfaceVariant = VoiphoneDarkCard,
-    onSurfaceVariant = VoiphoneDarkTextSecondary,
-    outline = VivoDivider
+    background = VivoDarkBg,
+    onBackground = VivoDarkText,
+    surface = VivoDarkSurface,
+    onSurface = VivoDarkText,
+    surfaceVariant = VivoToggleBgDark,
+    onSurfaceVariant = VivoDarkMuted,
+    outline = VivoDarkBorder
 )
 
 /**
- * Light Mode — Steel Pro (#10):
- * Clean slate background (#F1F5F9), surface (#FFFFFF), dark slate primary
- * text (#0F172A), muted slate secondary text (#64748B), steel blue accent
- * (#2563EB) with a 1px steel border (#CBD5E1) on cards and rows.
+ * Light Mode — Vivo Stock Light (v15):
+ * Pure white background (#FFFFFF), pure white surface (#FFFFFF), near-black
+ * primary text (#111111), muted grey secondary text (#6B7280), light
+ * divider (#E5E7EB), Vivo call green accent (#41C364).
  */
 private val LightColorScheme = lightColorScheme(
-    primary = SteelBlue,
+    primary = VivoCallGreen,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = SteelBlueLight,
-    onSecondary = Color.White,
-    background = VoiphoneLightBg,
-    onBackground = VoiphoneLightTextPrimary,
-    surface = VoiphoneLightSurface,
-    onSurface = VoiphoneLightTextPrimary,
-    surfaceVariant = VoiphoneLightCard,
-    onSurfaceVariant = VoiphoneLightTextSecondary,
-    outline = SteelBorder
+    primaryContainer = VivoToggleOnBgLight,
+    onPrimaryContainer = VivoGreenText,
+    secondary = VivoCallGreenLight,
+    onSecondary = Color.Black,
+    background = VivoLightBg,
+    onBackground = VivoLightText,
+    surface = VivoLightSurface,
+    onSurface = VivoLightText,
+    surfaceVariant = VivoToggleBgLight,
+    onSurfaceVariant = VivoLightMuted,
+    outline = VivoLightBorder
 )
 
 /**

@@ -4,7 +4,22 @@ import com.example.data.preferences.DialPadConfig
 
 object DialPadPresets {
     val presets = listOf(
-        // Steel Pro (#10) — the default: compact squircle keys, 6dp gaps.
+        // Vivo Stock (v15, v1.1.4) — the default: flat text keys, no surface,
+        // no border, no shadow. Number 28sp, letters 7sp, uniform 8dp
+        // letter gap (Fix 1: every key reserves the letters line so the
+        // digit "1" can never slip down again).
+        DialPadConfig(
+            preset = "Vivo Stock",
+            buttonSizeDp = 58,
+            spacingDp = 12,
+            cornerRadiusDp = 8,
+            numberFontSizeSp = 28,
+            letterFontSizeSp = 7,
+            isBold = true,
+            backgroundStyle = "Flat",
+            density = "Compact"
+        ),
+        // Steel Pro (#10) — compact squircle keys, 6dp gaps.
         // KeypadScreen uses (spacingDp / 2) as the grid gap, so 12 -> 6dp.
         DialPadConfig(
             preset = "Steel Pro",

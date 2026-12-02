@@ -1,10 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Proposed replacement for app/src/main/res/drawable/ic_launcher_background.xml
+     Old: solid #5CB82A (bright lime — clashes with the new emerald logo).
+     New: the same #15803d -> #22c55e diagonal gradient as the #6 logo tile,
+     so the adaptive-icon background blends seamlessly with the foreground tile
+     (the tile's rounded corners disappear into the background; the launcher
+     mask then shapes the icon). Standard aapt:attr vector-gradient pattern. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#5CB82A"
-        android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0" android:color="#15803d" />
+                <item android:offset="1" android:color="#22c55e" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

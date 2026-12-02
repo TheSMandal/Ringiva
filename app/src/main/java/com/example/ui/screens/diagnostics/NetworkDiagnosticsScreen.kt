@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sip.DnsResult
 import com.example.sip.StunResult
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
 import kotlinx.coroutines.launch
@@ -70,13 +71,11 @@ fun NetworkDiagnosticsScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Wifi,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        // FIX 4: the section header's bare icon is wrapped
+                        // in the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Wifi)
                         Text(
                             text = "Active Network Interface",
                             style = MaterialTheme.typography.titleMedium,
@@ -123,13 +122,11 @@ fun NetworkDiagnosticsScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Router,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        // FIX 4: the section header's bare icon is wrapped
+                        // in the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Router)
                         Text(
                             text = "STUN & NAT Traversal (RFC 5389)",
                             style = MaterialTheme.typography.titleMedium,
@@ -207,9 +204,11 @@ fun NetworkDiagnosticsScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            // FIX 4: the section header's bare icon is
+                            // wrapped in the standard 40dp circle.
+                            SettingsIconCircle(icon = Icons.Default.Dns)
                             Text(
                                 text = "DNS Endpoint Lookup",
                                 style = MaterialTheme.typography.titleMedium,

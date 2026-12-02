@@ -9,17 +9,17 @@ import kotlinx.coroutines.flow.asStateFlow
 
 @Immutable
 data class DialPadConfig(
-    val preset: String = "Steel Pro",
+    val preset: String = "Vivo Stock",
     val buttonSizeDp: Int = 58,
     val spacingDp: Int = 12,
-    val cornerRadiusDp: Int = 18,
-    val numberFontSizeSp: Int = 26,
-    val letterFontSizeSp: Int = 10,
+    val cornerRadiusDp: Int = 8,
+    val numberFontSizeSp: Int = 28,
+    val letterFontSizeSp: Int = 7,
     val isBold: Boolean = true,
     val hapticFeedback: Boolean = true,
     val buttonSound: Boolean = true,
     val animatedPress: Boolean = true,
-    val backgroundStyle: String = "Filled", // Filled, Glass, Outlined, Flat, Glyph
+    val backgroundStyle: String = "Flat", // Filled, Glass, Outlined, Flat, Glyph
     val transparencyAlpha: Float = 1.0f,
     val density: String = "Compact" // Compact, Comfortable, Spacious
 )
@@ -132,18 +132,18 @@ class VoiphonePreferences(context: Context) {
     }
 
     private fun loadDialPadConfig(): DialPadConfig {
-        val config = DialPadConfig(
-            preset = prefs.getString("dp_preset", "Steel Pro") ?: "Steel Pro",
+        var config = DialPadConfig(
+            preset = prefs.getString("dp_preset", "Vivo Stock") ?: "Vivo Stock",
             buttonSizeDp = prefs.getInt("dp_btn_size", 58),
             spacingDp = prefs.getInt("dp_spacing", 12),
-            cornerRadiusDp = prefs.getInt("dp_radius", 18),
-            numberFontSizeSp = prefs.getInt("dp_num_size", 26),
-            letterFontSizeSp = prefs.getInt("dp_let_size", 10),
+            cornerRadiusDp = prefs.getInt("dp_radius", 8),
+            numberFontSizeSp = prefs.getInt("dp_num_size", 28),
+            letterFontSizeSp = prefs.getInt("dp_let_size", 7),
             isBold = prefs.getBoolean("dp_bold", true),
             hapticFeedback = prefs.getBoolean("dp_haptic", true),
             buttonSound = prefs.getBoolean("dp_sound", true),
             animatedPress = prefs.getBoolean("dp_anim", true),
-            backgroundStyle = prefs.getString("dp_bg_style", "Filled") ?: "Filled",
+            backgroundStyle = prefs.getString("dp_bg_style", "Flat") ?: "Flat",
             transparencyAlpha = prefs.getFloat("dp_alpha", 1.0f),
             density = prefs.getString("dp_density", "Compact") ?: "Compact"
         )
@@ -179,8 +179,45 @@ class VoiphonePreferences(context: Context) {
                     .putInt("dp_num_size", steel.numberFontSizeSp)
                     .putInt("dp_let_size", steel.letterFontSizeSp)
                     .putString("dp_density", steel.density)
-                editor.apply()
-                return steel
+                config = steel
+            }
+            editor.apply()
+        }
+        // One-time Vivo Stock migration (v1.1.4) — same pattern as Steel
+        // Pro above: existing installs that still have the Steel Pro
+        // defaults stored (58/12/18, 26/10, Filled) switch to the Vivo
+        // Stock preset once. Any value differing from the Steel Pro
+        // defaults means the user customised it — leave it untouched.
+        // Runs once, guarded by dp_migrated_vivo_stock.
+        if (!prefs.getBoolean("dp_migrated_vivo_stock", false)) {
+            val editor = prefs.edit().putBoolean("dp_migrated_vivo_stock", true)
+            val isSteelDefault = config.preset == "Steel Pro" &&
+                config.buttonSizeDp == 58 &&
+                config.spacingDp == 12 &&
+                config.cornerRadiusDp == 18 &&
+                config.numberFontSizeSp == 26 &&
+                config.letterFontSizeSp == 10 &&
+                config.backgroundStyle == "Filled"
+            if (isSteelDefault) {
+                val vivo = config.copy(
+                    preset = "Vivo Stock",
+                    buttonSizeDp = 58,
+                    spacingDp = 12,
+                    cornerRadiusDp = 8,
+                    numberFontSizeSp = 28,
+                    letterFontSizeSp = 7,
+                    backgroundStyle = "Flat",
+                    density = "Compact"
+                )
+                editor.putString("dp_preset", vivo.preset)
+                    .putInt("dp_btn_size", vivo.buttonSizeDp)
+                    .putInt("dp_spacing", vivo.spacingDp)
+                    .putInt("dp_radius", vivo.cornerRadiusDp)
+                    .putInt("dp_num_size", vivo.numberFontSizeSp)
+                    .putInt("dp_let_size", vivo.letterFontSizeSp)
+                    .putString("dp_bg_style", vivo.backgroundStyle)
+                    .putString("dp_density", vivo.density)
+                config = vivo
             }
             editor.apply()
         }

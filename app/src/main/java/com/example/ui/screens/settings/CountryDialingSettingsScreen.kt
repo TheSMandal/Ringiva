@@ -7,19 +7,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.preferences.CountryDialingHelper
 import com.example.ui.components.CountryCodePickerDialog
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.viewmodel.VoiphoneViewModel
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.theme.SteelBorder
@@ -67,12 +72,9 @@ fun CountryDialingSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Public,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(32.dp)
-                    )
+                    // FIX 4: the header's bare Public icon is wrapped in
+                    // the standard 40dp circle.
+                    SettingsIconCircle(icon = Icons.Default.Public)
                     Column {
                         Text(
                             text = "Automatic Country Normalization",
@@ -187,19 +189,23 @@ fun CountryDialingSettingsScreen(
 
                     RuleExplanationRow(
                         rule = "National Numbers",
-                        example = "Entering 9876543210 -> automatically dials as ${selectedCountry.dialCode}9876543210"
+                        example = "Entering 9876543210 -> automatically dials as ${selectedCountry.dialCode}9876543210",
+                        icon = Icons.Default.Phone
                     )
                     RuleExplanationRow(
                         rule = "Trunk Prefix '0'",
-                        example = "Entering 09876543210 -> strips 0 and dials as ${selectedCountry.dialCode}9876543210"
+                        example = "Entering 09876543210 -> strips 0 and dials as ${selectedCountry.dialCode}9876543210",
+                        icon = Icons.Default.Call
                     )
                     RuleExplanationRow(
                         rule = "International Numbers",
-                        example = "Entering +8801712345678 -> respected as-is, never duplicated"
+                        example = "Entering +8801712345678 -> respected as-is, never duplicated",
+                        icon = Icons.Default.Public
                     )
                     RuleExplanationRow(
                         rule = "SIP URIs",
-                        example = "sip:user@example.com -> routed unchanged to SIP registrar"
+                        example = "sip:user@example.com -> routed unchanged to SIP registrar",
+                        icon = Icons.Default.Language
                     )
                 }
             }
@@ -219,19 +225,27 @@ fun CountryDialingSettingsScreen(
 }
 
 @Composable
-private fun RuleExplanationRow(rule: String, example: String) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-        Text(
-            text = "• $rule",
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Text(
-            text = example,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 12.dp)
-        )
+private fun RuleExplanationRow(rule: String, example: String, icon: ImageVector) {
+    // FIX 4: the typographic "•" bullets are replaced by real icons in
+    // the standard 40dp circle.
+    Row(
+        modifier = Modifier.padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIconCircle(icon = icon)
+        Column {
+            Text(
+                text = rule,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = example,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.screens.favorites
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,10 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.entity.ContactEntity
 import com.example.ui.components.VoiphoneLogo
+import com.example.ui.theme.SteelBorder
+import com.example.ui.theme.SteelGreenDark
+import com.example.ui.theme.SteelGreenTint
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
-import androidx.compose.foundation.BorderStroke
-import com.example.ui.theme.SteelBorder
 
 @Composable
 fun FavoritesScreen(
@@ -44,26 +47,31 @@ fun FavoritesScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
+        // Section header (preview style): 13sp letterspaced uppercase
+        // muted, with the star, plus the Manage button.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 16.dp),
+                .padding(start = 4.dp, end = 4.dp, top = 18.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Star,
                     contentDescription = null,
-                    tint = Color(0xFFF59E0B)
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Favorites & Speed Dial",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    text = "FAVORITES & SPEED DIAL",
+                    fontSize = 13.sp,
+                    letterSpacing = 1.2.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -126,6 +134,14 @@ fun FavoriteGridCard(
     onCallClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val avatarColor = remember(contact) {
+        try {
+            Color(android.graphics.Color.parseColor(contact.avatarColorHex))
+        } catch (_: Throwable) {
+            VoiphoneGreen
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -136,21 +152,21 @@ fun FavoriteGridCard(
             .testTag("favorite_card_${contact.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .background(VoiphoneGreen),
+                    .background(avatarColor),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = contact.name.take(1).uppercase(),
+                    text = contact.name.take(1).uppercase().ifBlank { "?" },
                     color = Color.White,
-                    fontSize = 24.sp,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -165,32 +181,38 @@ fun FavoriteGridCard(
                 )
                 Text(
                     text = contact.primaryNumber,
-                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp)
                 )
             }
 
-            Button(
-                onClick = onCallClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = VoiphoneGreen.copy(alpha = 0.15f),
-                    contentColor = VoiphoneGreen
-                ),
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+            // Green Call pill (preview .pillbtn): #DCFCE7 bg, #16A34A
+            // text, 14sp bold, radius 999, padding 10x20, in both modes.
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = SteelGreenTint,
+                modifier = Modifier.clickable { onCallClick() }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Call,
                         contentDescription = "Call",
+                        tint = SteelGreenDark,
                         modifier = Modifier.size(16.dp)
                     )
-                    Text("Call", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Call",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SteelGreenDark
+                    )
                 }
             }
         }

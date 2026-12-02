@@ -6,7 +6,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.viewmodel.VoiphoneViewModel
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.theme.SteelBorder
@@ -67,12 +72,9 @@ fun DndSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DoNotDisturbOn,
-                            contentDescription = null,
-                            tint = if (currentConfig.isEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        // FIX 4: the master toggle's bare icon is wrapped
+                        // in the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.DoNotDisturbOn)
                         Column {
                             Text(
                                 text = "Do Not Disturb Mode",
@@ -117,10 +119,13 @@ fun DndSettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        // FIX 4: this row had no icon slot — VolumeOff in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.VolumeOff)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Silence Ringtone", fontSize = 14.sp)
                             Text("Mutes audible ringer while DND is active", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -136,10 +141,13 @@ fun DndSettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        // FIX 4: this row had no icon slot — Vibration in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Vibration)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Silence Vibration", fontSize = 14.sp)
                             Text("Suppresses haptic motor when incoming calls arrive", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -155,10 +163,13 @@ fun DndSettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        // FIX 4: this row had no icon slot — Star in the
+                        // standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Star)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Allow Favorite Contacts", fontSize = 14.sp)
                             Text("Calls from starred contacts bypass DND silence", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -174,10 +185,13 @@ fun DndSettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        // FIX 4: this row had no icon slot — CallEnd in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.CallEnd)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Directly Reject (Busy Here 486)", fontSize = 14.sp)
                             Text("Sends SIP 486 Busy response instead of silent ringing", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

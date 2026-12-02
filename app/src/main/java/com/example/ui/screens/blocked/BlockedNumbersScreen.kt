@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.entity.BlockedNumberEntity
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.viewmodel.VoiphoneViewModel
@@ -111,10 +112,12 @@ fun BlockedNumbersScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Block,
-                                        contentDescription = null,
-                                        tint = VoiphoneCallRed
+                                    // FIX 4: the bare red Block icon is
+                                    // wrapped in the 40dp red-tint circle.
+                                    SettingsIconCircle(
+                                        icon = Icons.Default.Block,
+                                        backgroundColor = VoiphoneCallRed.copy(alpha = 0.12f),
+                                        iconTint = VoiphoneCallRed
                                     )
                                     Column {
                                         Text(

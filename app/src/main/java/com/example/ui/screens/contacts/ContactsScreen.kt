@@ -3,13 +3,16 @@ package com.example.ui.screens.contacts
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,21 +21,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DeviceContactsHelper
 import com.example.data.SipUriUtils
 import com.example.data.entity.ContactEntity
 import com.example.ui.components.VoiphoneLogo
+import com.example.ui.theme.VivoCallGreen
+import com.example.ui.theme.VivoChevronBgDark
+import com.example.ui.theme.VivoChevronBgLight
+import com.example.ui.theme.VivoChevronFgDark
+import com.example.ui.theme.VivoChevronFgLight
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
-import androidx.compose.foundation.BorderStroke
-import com.example.ui.theme.SteelBorder
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactsScreen(
     viewModel: VoiphoneViewModel,
@@ -46,6 +54,12 @@ fun ContactsScreen(
     var selectedContactForDetail by remember { mutableStateOf<ContactEntity?>(null) }
     var selectedContactForEdit by remember { mutableStateOf<ContactEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+
+    // Minimal select mode (preview): ✓ toggles it on, title shows
+    // "N selected", ✓ confirms and ✕ clears — both exit select mode
+    // (no bulk action exists in the app; confirm just exits).
+    var selectMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     var hasContactsPermission by remember {
         mutableStateOf(DeviceContactsHelper.hasReadPermission(context))
@@ -70,58 +84,132 @@ fun ContactsScreen(
         }
     }
 
-    Scaffold(
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = Color.White,
-                modifier = Modifier.testTag("add_contact_fab")
-            ) {
-                Icon(Icons.Default.PersonAdd, contentDescription = "Add Contact")
-            }
-        },
-        modifier = modifier.fillMaxSize()
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            // Search Bar & Sync Actions
+    // Group by first letter (strip a leading '+'); '#' first, then A-Z.
+    // FIX 3: NO right-side alphabet index — the #, A, D, G, J, M, P, T,
+    // W, Z letters on the right edge overlapped the row chevrons in the
+    // user's screenshot, so the index (and all jump logic) is deleted.
+    // Row chevrons now sit cleanly at the right edge with no overlap.
+    val sections = remember(filteredContacts) {
+        val map = linkedMapOf<String, MutableList<ContactEntity>>()
+        for (contact in filteredContacts) {
+            val key = sectionOf(contact.name)
+            map.getOrPut(key) { mutableListOf() }.add(contact)
+        }
+        map.keys
+            .sortedWith(compareBy({ it != "#" }, { it }))
+            .map { it to map[it]!! }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Title row: "Contacts" 22sp + select toggle (38dp circle).
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search name, number or SIP URI...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("contact_search_field")
+                Text(
+                    text = if (selectMode) "${selectedIds.size} selected" else "Contacts",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (selectMode) {
+                        // Confirm (green ✓) — exits select mode.
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable {
+                                    selectMode = false
+                                    selectedIds = emptySet()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "✓", fontSize = 18.sp, color = VivoCallGreen)
+                        }
+                        // Clear (✕) — clears the selection, exits select mode.
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable {
+                                    selectMode = false
+                                    selectedIds = emptySet()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "✕", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable { selectMode = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = "✓", fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+            }
 
+            // Search pill: 31dp tall, radius 999, with the sync refresh
+            // (↻) at the right end, as in the preview.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                    .height(31.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search name, number or SIP URI...",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("contact_search_field")
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = "Clear",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = {
                         if (hasContactsPermission) {
@@ -130,19 +218,22 @@ fun ContactsScreen(
                             permissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
                         }
                     },
-                    modifier = Modifier.testTag("sync_contacts_button")
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("sync_contacts_button")
                 ) {
                     if (isSyncing) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.Sync,
+                            imageVector = Icons.Default.Refresh,
                             contentDescription = "Sync Phone Contacts",
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = VivoCallGreen,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -152,20 +243,28 @@ fun ContactsScreen(
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                     color = MaterialTheme.colorScheme.primary
                 )
             }
 
-            // Permission Prompt Card if READ_CONTACTS not yet granted
+            // Count text ("N contacts").
+            Text(
+                text = "${filteredContacts.size} contacts",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 6.dp)
+            )
+
+            // Permission Prompt if READ_CONTACTS not yet granted
             if (!hasContactsPermission) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                    ),
+                Surface(
                     shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 0.dp)
                         .padding(bottom = 12.dp)
                 ) {
                     Row(
@@ -233,19 +332,76 @@ fun ContactsScreen(
                 }
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(filteredContacts, key = { "${it.id}_${it.deviceContactId}_${it.primaryNumber}" }) { contact ->
-                        ContactItemCard(
-                            contact = contact,
-                            onClick = { selectedContactForDetail = contact },
-                            onCallClick = { viewModel.makeCall(contact.primaryNumber, contact.name) },
-                            onToggleFavorite = { viewModel.toggleFavorite(contact) }
-                        )
+                    sections.forEach { (letter, list) ->
+                        item(key = "section_$letter") {
+                            // Section square: 37x34dp green, letter white.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 14.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 37.dp, height = 34.dp)
+                                        .background(VivoCallGreen, RoundedCornerShape(10.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = letter,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        items(
+                            list,
+                            key = { "${it.id}_${it.deviceContactId}_${it.primaryNumber}" }
+                        ) { contact ->
+                            ContactItemCard(
+                                contact = contact,
+                                selectMode = selectMode,
+                                isSelected = contact.id in selectedIds,
+                                onClick = {
+                                    if (selectMode) {
+                                        selectedIds = if (contact.id in selectedIds) {
+                                            selectedIds - contact.id
+                                        } else {
+                                            selectedIds + contact.id
+                                        }
+                                    } else {
+                                        selectedContactForDetail = contact
+                                    }
+                                },
+                                onToggleFavorite = { viewModel.toggleFavorite(contact) }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // Green "+" FAB 57dp, right 27dp, bottom 38dp above content bottom.
+        FloatingActionButton(
+            onClick = { showAddDialog = true },
+            containerColor = VivoCallGreen,
+            contentColor = Color.White,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 27.dp, bottom = 38.dp)
+                .size(57.dp)
+                .testTag("add_contact_fab")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Add,
+                contentDescription = "Add Contact",
+                modifier = Modifier.size(28.dp)
+            )
         }
     }
 
@@ -293,11 +449,27 @@ fun ContactsScreen(
     }
 }
 
+/** Section letter for a contact name: strip a leading '+', first char
+ *  upper-cased; A-Z keeps its letter, anything else groups under '#'. */
+private fun sectionOf(name: String): String {
+    val first = name.replace(Regex("^\\+"), "").firstOrNull()?.uppercaseChar() ?: '#'
+    return if (first in 'A'..'Z') first.toString() else "#"
+}
+
+/**
+ * Vivo stock contact row: 75dp flat row with a divider under it.
+ * Avatar 52dp, name 16sp (amber ★ when favourite), number 13.5sp,
+ * SIP green 12.5sp, star toggle 22dp, 21dp chevron circle opening the
+ * detail sheet. No call button in the row (preview: star + chevron
+ * only) — calling is from the detail sheet. In select mode a 24dp
+ * selection circle appears at the left and the row toggles selection.
+ */
 @Composable
 fun ContactItemCard(
     contact: ContactEntity,
+    selectMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
-    onCallClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -313,99 +485,132 @@ fun ContactItemCard(
         SipUriUtils.formatDisplayNumber(contact.primaryNumber)
     }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, SteelBorder),
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .testTag("contact_item_${contact.id}")
-    ) {
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val chevBg = if (isDarkTheme) VivoChevronBgDark else VivoChevronBgLight
+    val chevFg = if (isDarkTheme) VivoChevronFgDark else VivoChevronFgLight
+
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .height(75.dp)
+                .clickable { onClick() }
+                .testTag("contact_item_${contact.id}"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
+            if (selectMode) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(avatarColor),
+                        .size(24.dp)
+                        .border(
+                            2.dp,
+                            if (isSelected) VivoCallGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            CircleShape
+                        )
+                        .background(
+                            if (isSelected) VivoCallGreen else Color.Transparent,
+                            CircleShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = contact.name.take(1).uppercase().ifBlank { "?" },
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    if (isSelected) {
                         Text(
-                            text = contact.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (contact.isFavorite) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = "Favorite",
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = formattedNumber,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (!contact.sipUri.isNullOrBlank()) {
-                        Text(
-                            text = contact.sipUri,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VoiphoneGreen,
-                            fontSize = 11.sp
+                            text = "✓",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (contact.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = "Toggle Favorite",
-                        tint = if (contact.isFavorite) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(avatarColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = contact.name.take(1).uppercase().ifBlank { "?" },
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = contact.name,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (contact.isFavorite) {
+                        Text(
+                            text = "★",
+                            color = Color(0xFFF59E0B),
+                            fontSize = 16.sp
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = onCallClick,
-                    modifier = Modifier.testTag("call_contact_${contact.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = "Call",
-                        tint = VoiphoneGreen
+                Text(
+                    text = formattedNumber,
+                    fontSize = 13.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (!contact.sipUri.isNullOrBlank()) {
+                    Text(
+                        text = contact.sipUri,
+                        fontSize = 12.5.sp,
+                        color = VoiphoneGreen,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Star,
+                    contentDescription = "Toggle Favorite",
+                    tint = if (contact.isFavorite) Color(0xFFF59E0B) else Color(0xFF9CA3AF),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(21.dp)
+                    .background(chevBg, CircleShape)
+                    .clickable { onClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "›",
+                    fontSize = 14.sp,
+                    color = chevFg
+                )
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
     }
 }

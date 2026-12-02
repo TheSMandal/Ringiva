@@ -2,29 +2,31 @@ package com.example.ui.screens.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.SettingsIconCircle
+import com.example.ui.theme.VivoCallGreen
+import com.example.ui.theme.VivoCallGreenLight
 import com.example.ui.viewmodel.VoiphoneViewModel
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
-import com.example.ui.theme.SteelBorder
-import com.example.ui.theme.SteelGreenDark
-import com.example.ui.theme.SteelGreenTint
 
 data class SettingsItem(
     val title: String,
@@ -39,7 +41,6 @@ data class SettingsCategory(
     val items: List<SettingsItem>
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: VoiphoneViewModel,
@@ -63,6 +64,8 @@ fun SettingsScreen(
     val themeConfig by viewModel.themeConfig.collectAsState()
 
     // 1. Essential User-Friendly Categories
+    // FIX 4 (main list): every row's 40dp circle carries a REAL
+    // matching icon — never an empty circle or a lone dot.
     val standardCategories = remember {
         listOf(
             SettingsCategory(
@@ -90,7 +93,7 @@ fun SettingsScreen(
                     SettingsItem(
                         title = "Call Recordings",
                         subtitle = "Browse, playback, export and manage recorded calls",
-                        icon = Icons.Default.FiberManualRecord,
+                        icon = Icons.Default.Mic,
                         keywords = listOf("recording", "record", "audio", "wav", "aac", "storage"),
                         action = onNavigateToRecordings
                     )
@@ -228,140 +231,175 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // Search Field
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = {
-                Text(
-                    "Search settings (e.g. Codecs, Echo, Accounts)...",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.Default.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(
-                            Icons.Default.Clear,
-                            contentDescription = "Clear search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-            ),
+        // Search pill (31dp, preview .search style).
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 12.dp)
-                .testTag("settings_search_field")
-        )
-
-        // Theme Mode Selector Chip Row (strictly Dark, Light, System Default)
-        if (!isSearching) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, SteelBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                .padding(vertical = 3.dp)
+                .height(31.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(999.dp))
+                .padding(horizontal = 14.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Box(modifier = Modifier.weight(1f)) {
+                if (searchQuery.isEmpty()) {
                     Text(
-                        text = "APPEARANCE MODE",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 1.sp
+                        text = "Search settings (e.g. Codecs, Echo, Accounts)...",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val modes = listOf(
-                            "Dark" to "Dark Mode",
-                            "Light" to "Light Mode",
-                            "System" to "System Default"
-                        )
-                        modes.forEach { (modeKey, modeLabel) ->
-                            val isSelected = themeConfig.themeMode == modeKey
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    viewModel.preferences.updateThemeConfig(
-                                        themeConfig.copy(themeMode = modeKey)
-                                    )
-                                },
-                                label = { Text(modeLabel, fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = Color.White,
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                        }
-                    }
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search_field")
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                IconButton(
+                    onClick = { searchQuery = "" },
+                    modifier = Modifier.size(24.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Clear,
+                        contentDescription = "Clear search",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
 
-        // Settings items list
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        // Appearance Mode (preview .modebtns): 3 buttons, selected =
+        // green gradient with white text, unselected = surface + border.
+        // The section carries a real DarkMode icon circle (FIX 4).
+        if (!isSearching) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "APPEARANCE MODE",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    SettingsIconCircle(icon = Icons.Default.DarkMode)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Appearance Mode",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Dark, Light or System Default",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val modes = listOf(
+                        "Dark" to "Dark Mode",
+                        "Light" to "Light Mode",
+                        "System" to "System Default"
+                    )
+                    modes.forEach { (modeKey, modeLabel) ->
+                        val isSelected = themeConfig.themeMode == modeKey
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.background(
+                                            Brush.linearGradient(
+                                                listOf(VivoCallGreen, VivoCallGreenLight)
+                                            ),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                            .background(
+                                                MaterialTheme.colorScheme.surface,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outline,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                    }
+                                )
+                                .clickable {
+                                    viewModel.preferences.updateThemeConfig(
+                                        themeConfig.copy(themeMode = modeKey)
+                                    )
+                                }
+                                .padding(vertical = 12.dp, horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = modeLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+            }
+        }
+
+        // Settings items list — flat rows with dividers, no cards.
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
             // Standard Categories
             filteredStandardCategories.forEach { category ->
                 item(key = category.header) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column {
                         Text(
                             text = category.header,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
                         )
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, SteelBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                category.items.forEachIndexed { index, item ->
-                                    SettingsItemRow(item = item)
-                                    if (index < category.items.lastIndex) {
-                                        HorizontalDivider(
-                                            color = MaterialTheme.colorScheme.outline,
-                                            thickness = 0.5.dp,
-                                            modifier = Modifier.padding(start = 54.dp)
-                                        )
-                                    }
-                                }
-                            }
+                        category.items.forEach { item ->
+                            SettingsItemRow(item = item)
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline,
+                                thickness = 1.dp
+                            )
                         }
                     }
                 }
@@ -370,85 +408,65 @@ fun SettingsScreen(
             // Collapsible Advanced Settings Category
             if (showAdvancedSection) {
                 item(key = "advanced_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column {
                         Text(
                             text = "ADVANCED & TECHNICAL",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
                         )
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, SteelBorder),
-                            modifier = Modifier.fillMaxWidth()
+                        // Accordion Header Row (gear icon — FIX 4).
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isAdvancedExpanded = !isAdvancedExpanded }
+                                .padding(horizontal = 4.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column {
-                                // Accordion Header Row
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { isAdvancedExpanded = !isAdvancedExpanded }
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .background(SteelGreenTint, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Tune,
-                                                contentDescription = null,
-                                                tint = SteelGreenDark,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = "Advanced Technical Settings",
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "Codecs priority, SIP testing & network diagnostics",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                    }
-
-                                    Icon(
-                                        imageVector = if (isAdvancedExpanded || isSearching) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = if (isAdvancedExpanded) "Collapse" else "Expand",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(22.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                SettingsIconCircle(icon = Icons.Default.Settings)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Advanced Technical Settings",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Codecs priority, SIP testing & network diagnostics",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.sp
                                     )
                                 }
+                            }
 
-                                AnimatedVisibility(visible = isAdvancedExpanded || isSearching) {
-                                    Column {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 0.5.dp)
-                                        filteredAdvancedItems.forEachIndexed { index, item ->
-                                            SettingsItemRow(item = item)
-                                            if (index < filteredAdvancedItems.lastIndex) {
-                                                HorizontalDivider(
-                                                    color = MaterialTheme.colorScheme.outline,
-                                                    thickness = 0.5.dp,
-                                                    modifier = Modifier.padding(start = 54.dp)
-                                                )
-                                            }
-                                        }
-                                    }
+                            Icon(
+                                imageVector = if (isAdvancedExpanded || isSearching) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isAdvancedExpanded) "Collapse" else "Expand",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline,
+                            thickness = 1.dp
+                        )
+
+                        AnimatedVisibility(visible = isAdvancedExpanded || isSearching) {
+                            Column {
+                                filteredAdvancedItems.forEach { item ->
+                                    SettingsItemRow(item = item)
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outline,
+                                        thickness = 1.dp
+                                    )
                                 }
                             }
                         }
@@ -457,25 +475,24 @@ fun SettingsScreen(
             }
 
             // About Category
-            if (!isSearching || aboutItem.title.contains(searchQuery, ignoreCase = true)) {
+            if (!isSearching || aboutItem.title.contains(searchQuery, ignoreCase = true) ||
+                aboutItem.keywords.any { it.contains(searchQuery, ignoreCase = true) }
+            ) {
                 item(key = "about_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column {
                         Text(
                             text = "SYSTEM & INFORMATION",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
                         )
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, SteelBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            SettingsItemRow(item = aboutItem)
-                        }
+                        SettingsItemRow(item = aboutItem)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline,
+                            thickness = 1.dp
+                        )
                     }
                 }
             }
@@ -497,40 +514,28 @@ fun SettingsItemRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable { item.action() }
-            .padding(14.dp),
+            .padding(horizontal = 4.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.weight(1f)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(SteelGreenTint, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = item.icon,
-                    contentDescription = null,
-                    tint = SteelGreenDark,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            SettingsIconCircle(icon = item.icon)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = item.title,
                     color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 15.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     text = item.subtitle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
                 )
             }
         }

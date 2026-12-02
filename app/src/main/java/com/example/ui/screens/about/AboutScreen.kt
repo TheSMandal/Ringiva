@@ -3,7 +3,9 @@ package com.example.ui.screens.about
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,8 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -21,15 +21,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.DeveloperConfig
+import com.example.R
+import com.example.ui.components.SocialFacebookIcon
+import com.example.ui.components.SocialGithubIcon
+import com.example.ui.components.SocialInstagramIcon
+import com.example.ui.components.SocialThreadsIcon
+import com.example.ui.components.SocialXIcon
 import com.example.ui.components.VoiphoneLogo
+import com.example.ui.theme.VivoCallGreen
 import com.example.ui.theme.VoiphoneGreen
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.theme.SteelBorder
@@ -73,8 +81,8 @@ fun AboutScreen(
         ) {
             Spacer(Modifier.height(8.dp))
 
-            // Logo & Brand Header
-            VoiphoneLogo(size = 96.dp)
+            // Logo & Brand Header (72dp #6 logo)
+            VoiphoneLogo(size = 72.dp)
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -112,20 +120,24 @@ fun AboutScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
+                    Text(
+                        text = "ABOUT THE DEVELOPER",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Developer photo: 96dp circular portrait, 3dp green ring.
+                    Image(
+                        painter = painterResource(id = R.drawable.dev_photo),
+                        contentDescription = DeveloperConfig.DEVELOPER_NAME,
+                        contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(96.dp)
                             .clip(CircleShape)
-                            .background(VoiphoneGreen),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "SM",
-                            color = Color.White,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                            .border(3.dp, VivoCallGreen, CircleShape)
+                    )
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -155,7 +167,9 @@ fun AboutScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.2f))
 
-                    // Social & Contact Buttons Grid
+                    // Six tappable social rows with brand icons + handles.
+                    // The Email Support button is gone — the email stays as
+                    // text under the name above.
                     Text(
                         text = "Official Developer Links",
                         fontSize = 12.sp,
@@ -163,35 +177,64 @@ fun AboutScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        SocialLinkButton(
-                            title = "Email Support (${DeveloperConfig.DEVELOPER_EMAIL})",
-                            icon = Icons.Default.Email,
-                            onClick = { openUrl(DeveloperConfig.DEVELOPER_EMAIL_MAILTO) }
+                    val socialLinks = listOf(
+                        SocialLink(
+                            name = "Facebook",
+                            handle = "@TheSamimMandal",
+                            icon = SocialFacebookIcon,
+                            iconTint = Color.Unspecified,
+                            url = DeveloperConfig.FACEBOOK_URL
+                        ),
+                        SocialLink(
+                            name = "Instagram",
+                            handle = "@TheSamimMandal",
+                            icon = SocialInstagramIcon,
+                            iconTint = Color.Unspecified,
+                            url = DeveloperConfig.INSTAGRAM_URL
+                        ),
+                        SocialLink(
+                            name = "Twitter",
+                            handle = "@TheSamimMandal",
+                            icon = SocialXIcon,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            url = DeveloperConfig.TWITTER_X_URL
+                        ),
+                        SocialLink(
+                            name = "Threads",
+                            handle = "@TheSamimMandal",
+                            icon = SocialThreadsIcon,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            url = DeveloperConfig.THREADS_URL
+                        ),
+                        SocialLink(
+                            name = "GitHub",
+                            handle = "@TheSamimMandal",
+                            icon = SocialGithubIcon,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            url = DeveloperConfig.GITHUB_URL
+                        ),
+                        SocialLink(
+                            name = "GitHub (2nd account)",
+                            handle = "@Thesmandal",
+                            icon = SocialGithubIcon,
+                            iconTint = MaterialTheme.colorScheme.onSurface,
+                            url = DeveloperConfig.GITHUB2_URL
                         )
-                        SocialLinkButton(
-                            title = "GitHub (@thesamimmandal)",
-                            icon = Icons.Default.Code,
-                            onClick = { openUrl(DeveloperConfig.GITHUB_URL) }
-                        )
-                        SocialLinkButton(
-                            title = "Facebook (@thesamimmandal)",
-                            icon = Icons.Default.Public,
-                            onClick = { openUrl(DeveloperConfig.FACEBOOK_URL) }
-                        )
-                        SocialLinkButton(
-                            title = "Instagram (@thesamimmandal)",
-                            icon = Icons.Default.CameraAlt,
-                            onClick = { openUrl(DeveloperConfig.INSTAGRAM_URL) }
-                        )
-                        SocialLinkButton(
-                            title = "X / Twitter (@thesamimmandal)",
-                            icon = Icons.Default.Share,
-                            onClick = { openUrl(DeveloperConfig.TWITTER_X_URL) }
-                        )
+                    )
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        socialLinks.forEachIndexed { index, link ->
+                            SocialLinkRow(
+                                link = link,
+                                onClick = { openUrl(link.url) }
+                            )
+                            if (index < socialLinks.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outline,
+                                    thickness = 1.dp
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -217,6 +260,8 @@ fun AboutScreen(
                     SpecRow("Build Number", BuildConfig.VERSION_CODE.toString())
                     SpecRow("Android API Level", "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
                     SpecRow("SIP Engine Architecture", DeveloperConfig.SIP_ENGINE_NAME)
+                    SpecRow("SIP Engine", "DialDuo by Nazim U. Naeem")
+                    SpecRow("License", "GPL-3.0")
                     SpecRow("Digest Authentication", "RFC 2617 / RFC 3261")
                     SpecRow("NAT Traversal Engine", "RFC 5389 STUN / ICE")
                     SpecRow("Credential Storage", "Android Keystore AES-GCM")
@@ -229,49 +274,69 @@ fun AboutScreen(
     }
 }
 
+private data class SocialLink(
+    val name: String,
+    val handle: String,
+    val icon: ImageVector,
+    val iconTint: Color,
+    val url: String
+)
+
+/**
+ * One social row: 38dp tinted icon tile, 22dp brand icon, name bold
+ * 15sp, handle 13sp muted, chevron "›" at the right.
+ */
 @Composable
-fun SocialLinkButton(
-    title: String,
-    icon: ImageVector,
-    onClick: () -> Unit
+fun SocialLinkRow(
+    link: SocialLink,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-        modifier = Modifier
+    Row(
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .size(38.dp)
+                .background(
+                    VivoCallGreen.copy(alpha = 0.12f),
+                    RoundedCornerShape(10.dp)
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-            }
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                imageVector = link.icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+                tint = link.iconTint,
+                modifier = Modifier.size(22.dp)
             )
         }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = link.name,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = link.handle,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            text = "›",
+            fontSize = 20.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

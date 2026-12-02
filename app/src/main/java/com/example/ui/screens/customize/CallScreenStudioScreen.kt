@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.preferences.CallScreenConfig
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
@@ -617,9 +618,12 @@ fun CallScreenStudioScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // FIX 4: this row had no icon slot — AccountCircle
+                        // in the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.AccountCircle)
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Show SIP Account Banner", fontWeight = FontWeight.SemiBold)
                             Text("Displays 'via Alliance' badge on calls", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -634,9 +638,12 @@ fun CallScreenStudioScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // FIX 4: this row had no icon slot — Language in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Language)
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Show Technical SIP URI", fontWeight = FontWeight.SemiBold)
                             Text("Shows raw sip: address under phone number", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

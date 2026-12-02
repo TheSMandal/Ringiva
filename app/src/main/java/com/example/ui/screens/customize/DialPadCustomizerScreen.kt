@@ -8,6 +8,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.RoundedCorner
+import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.preferences.DialPadConfig
 import com.example.ui.components.DialPadPresets
 import com.example.ui.components.DialPadView
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.viewmodel.VoiphoneViewModel
 import androidx.compose.foundation.BorderStroke
 import com.example.ui.theme.SteelBorder
@@ -142,88 +150,115 @@ fun DialPadCustomizerScreen(
                     )
 
                     // Button Size
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Button Size", fontSize = 13.sp)
-                            Text("${previewConfig.buttonSizeDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    // FIX 4: this row had no icon slot — Straighten in
+                    // the standard 40dp circle.
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsIconCircle(icon = Icons.Default.Straighten)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Button Size", fontSize = 13.sp)
+                                Text("${previewConfig.buttonSizeDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = previewConfig.buttonSizeDp.toFloat(),
+                                onValueChange = {
+                                    previewConfig = previewConfig.copy(buttonSizeDp = it.toInt())
+                                    viewModel.preferences.updateDialPadConfig(previewConfig)
+                                },
+                                valueRange = 56f..84f
+                            )
                         }
-                        Slider(
-                            value = previewConfig.buttonSizeDp.toFloat(),
-                            onValueChange = {
-                                previewConfig = previewConfig.copy(buttonSizeDp = it.toInt())
-                                viewModel.preferences.updateDialPadConfig(previewConfig)
-                            },
-                            valueRange = 56f..84f
-                        )
                     }
 
                     // Button Spacing
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Button Spacing", fontSize = 13.sp)
-                            Text("${previewConfig.spacingDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    // FIX 4: this row had no icon slot — SpaceBar in the
+                    // standard 40dp circle.
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsIconCircle(icon = Icons.Default.SpaceBar)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Button Spacing", fontSize = 13.sp)
+                                Text("${previewConfig.spacingDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = previewConfig.spacingDp.toFloat(),
+                                onValueChange = {
+                                    previewConfig = previewConfig.copy(spacingDp = it.toInt())
+                                    viewModel.preferences.updateDialPadConfig(previewConfig)
+                                },
+                                valueRange = 6f..24f
+                            )
                         }
-                        Slider(
-                            value = previewConfig.spacingDp.toFloat(),
-                            onValueChange = {
-                                previewConfig = previewConfig.copy(spacingDp = it.toInt())
-                                viewModel.preferences.updateDialPadConfig(previewConfig)
-                            },
-                            valueRange = 6f..24f
-                        )
                     }
 
                     // Corner Radius
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Corner Radius", fontSize = 13.sp)
-                            Text("${previewConfig.cornerRadiusDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    // FIX 4: this row had no icon slot — RoundedCorner in
+                    // the standard 40dp circle.
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsIconCircle(icon = Icons.Default.RoundedCorner)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Corner Radius", fontSize = 13.sp)
+                                Text("${previewConfig.cornerRadiusDp} dp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = previewConfig.cornerRadiusDp.toFloat(),
+                                onValueChange = {
+                                    previewConfig = previewConfig.copy(cornerRadiusDp = it.toInt())
+                                    viewModel.preferences.updateDialPadConfig(previewConfig)
+                                },
+                                valueRange = 4f..42f
+                            )
                         }
-                        Slider(
-                            value = previewConfig.cornerRadiusDp.toFloat(),
-                            onValueChange = {
-                                previewConfig = previewConfig.copy(cornerRadiusDp = it.toInt())
-                                viewModel.preferences.updateDialPadConfig(previewConfig)
-                            },
-                            valueRange = 4f..42f
-                        )
                     }
 
                     // Number Font Size
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Number Font Size", fontSize = 13.sp)
-                            Text("${previewConfig.numberFontSizeSp} sp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    // FIX 4: this row had no icon slot — TextFields in
+                    // the standard 40dp circle.
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsIconCircle(icon = Icons.Default.TextFields)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Number Font Size", fontSize = 13.sp)
+                                Text("${previewConfig.numberFontSizeSp} sp", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            Slider(
+                                value = previewConfig.numberFontSizeSp.toFloat(),
+                                onValueChange = {
+                                    previewConfig = previewConfig.copy(numberFontSizeSp = it.toInt())
+                                    viewModel.preferences.updateDialPadConfig(previewConfig)
+                                },
+                                valueRange = 20f..38f
+                            )
                         }
-                        Slider(
-                            value = previewConfig.numberFontSizeSp.toFloat(),
-                            onValueChange = {
-                                previewConfig = previewConfig.copy(numberFontSizeSp = it.toInt())
-                                viewModel.preferences.updateDialPadConfig(previewConfig)
-                            },
-                            valueRange = 20f..38f
-                        )
                     }
 
                     // Toggles
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Haptic Feedback (Vibration)", fontSize = 14.sp)
+                        // FIX 4: this row had no icon slot — Vibration in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.Vibration)
+                        Text(
+                            "Haptic Feedback (Vibration)",
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = previewConfig.hapticFeedback,
                             onCheckedChange = {
@@ -235,10 +270,17 @@ fun DialPadCustomizerScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("DTMF Button Audio Sound", fontSize = 14.sp)
+                        // FIX 4: this row had no icon slot — VolumeUp in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.VolumeUp)
+                        Text(
+                            "DTMF Button Audio Sound",
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = previewConfig.buttonSound,
                             onCheckedChange = {
@@ -250,10 +292,17 @@ fun DialPadCustomizerScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Animated Press Feedback", fontSize = 14.sp)
+                        // FIX 4: this row had no icon slot — TouchApp in
+                        // the standard 40dp circle.
+                        SettingsIconCircle(icon = Icons.Default.TouchApp)
+                        Text(
+                            "Animated Press Feedback",
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(
                             checked = previewConfig.animatedPress,
                             onCheckedChange = {

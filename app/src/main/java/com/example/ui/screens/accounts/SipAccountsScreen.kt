@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.entity.SipAccountEntity
+import com.example.ui.components.SettingsIconCircle
 import com.example.ui.components.SipRegistrationBadge
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
@@ -168,8 +169,11 @@ fun AccountItemCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // FIX 4: the account row had no icon slot — a real
+                    // VpnKey icon in the standard 40dp circle.
+                    SettingsIconCircle(icon = Icons.Default.VpnKey)
                     Text(
                         text = account.accountName,
                         style = MaterialTheme.typography.titleMedium,
