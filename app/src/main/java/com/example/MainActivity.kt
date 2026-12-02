@@ -179,7 +179,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var currentScreen by remember { mutableStateOf<NavScreen>(NavScreen.Dial) }
+            // Real back stack (v1.1.10): Back used to jump straight to
+            // Dial from any screen — a single currentScreen var with
+            // no history, and both BackHandlers set Dial. Now every
+            // navigation pushes, system Back / top-bar Back pops, and
+            // Dial is the root: Back there exits the app as before.
+            // Bottom-nav tab switches reset the stack to [Dial, tab],
+            // so Back from any main tab lands on Dial.
+            var backStack by remember { mutableStateOf(listOf<NavScreen>(NavScreen.Dial)) }
+            val currentScreen: NavScreen = backStack.last()
+            fun navigateTo(screen: NavScreen) {
+                if (screen != backStack.last()) backStack = backStack + screen
+            }
+            fun goBack() {
+                if (backStack.size > 1) backStack = backStack.dropLast(1)
+            }
+            fun resetToTab(tab: NavScreen) {
+                backStack = if (tab == NavScreen.Dial) listOf(NavScreen.Dial)
+                else listOf(NavScreen.Dial, tab)
+            }
             var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }
             // In-call Contacts: the Contacts button on the call screen
             // opens the contact list over the call (the call keeps
@@ -196,12 +214,11 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(sipTarget) {
                 if (sipTarget != null) {
                     viewModel.setEnteredNumber(sipTarget)
-                    currentScreen = NavScreen.Dial
+                    backStack = listOf(NavScreen.Dial)
                     pendingSipTarget = null
                 }
             }
 
-            // Back stack management
             val isMainTab = currentScreen in listOf(
                 NavScreen.Dial,
                 NavScreen.Contacts,
@@ -211,14 +228,17 @@ class MainActivity : ComponentActivity() {
                 NavScreen.Recents
             )
 
-            if (!isMainTab) {
-                BackHandler {
-                    currentScreen = NavScreen.Dial
-                }
-            } else if (currentScreen != NavScreen.Dial && currentScreen != NavScreen.Keypad) {
-                BackHandler {
-                    currentScreen = NavScreen.Dial
-                }
+            // Back stack management: system Back pops the stack; at
+            // the Dial root the handler is disabled, so Back exits
+            // the app as before. During a call Back never dismisses
+            // the call screen; on the in-call Contacts overlay it
+            // returns to the call (the banner does the same on tap).
+            if (incomingCall == null && activeCall == null) {
+                BackHandler(enabled = backStack.size > 1) { goBack() }
+            } else if (showContactsDuringCall) {
+                BackHandler { showContactsDuringCall = false }
+            } else {
+                BackHandler { /* consume: Back never dismisses a call screen */ }
             }
 
             VoiphoneTheme(themeMode = themeConfig.themeMode) {
@@ -286,9 +306,9 @@ class MainActivity : ComponentActivity() {
                                 if (isMainTab) {
                                     VoiphoneTopBar(
                                         currentAccount = activeAccount,
-                                        onAccountClick = { currentScreen = NavScreen.SipAccounts },
-                                        onReliableCenterClick = { currentScreen = NavScreen.ReliableIncomingCenter },
-                                        onSettingsClick = { currentScreen = NavScreen.Settings }
+                                        onAccountClick = { navigateTo(NavScreen.SipAccounts) },
+                                        onReliableCenterClick = { navigateTo(NavScreen.ReliableIncomingCenter) },
+                                        onSettingsClick = { navigateTo(NavScreen.Settings) }
                                     )
                                 }
                             },
@@ -296,7 +316,7 @@ class MainActivity : ComponentActivity() {
                                 if (isMainTab) {
                                     VoiphoneBottomNav(
                                         currentScreen = currentScreen,
-                                        onSelectTab = { currentScreen = it }
+                                        onSelectTab = { resetToTab(it) }
                                     )
                                 }
                             },
@@ -310,69 +330,69 @@ class MainActivity : ComponentActivity() {
                                     // 4 Main Tabs
                                     is NavScreen.Dial, is NavScreen.Keypad, is NavScreen.Recents -> KeypadScreen(
                                         viewModel = viewModel,
-                                        onNavigateToAccounts = { currentScreen = NavScreen.SipAccounts },
-                                        onNavigateToCustomizer = { currentScreen = NavScreen.DialPadCustomizer }
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToCustomizer = { navigateTo(NavScreen.DialPadCustomizer) }
                                     )
                                     is NavScreen.Contacts -> ContactsScreen(viewModel = viewModel)
                                     is NavScreen.Favorites -> FavoritesScreen(
                                         viewModel = viewModel,
-                                        onNavigateToContacts = { currentScreen = NavScreen.Contacts }
+                                        onNavigateToContacts = { navigateTo(NavScreen.Contacts) }
                                     )
                                     is NavScreen.Settings -> SettingsScreen(
                                         viewModel = viewModel,
-                                        onNavigateToAccounts = { currentScreen = NavScreen.SipAccounts },
-                                        onNavigateToDialPadCustomizer = { currentScreen = NavScreen.DialPadCustomizer },
-                                        onNavigateToCallerIdCustomizer = { currentScreen = NavScreen.CallerIdCustomizer },
-                                        onNavigateToSipDiagnostics = { currentScreen = NavScreen.SipDiagnostics },
-                                        onNavigateToNetworkDiagnostics = { currentScreen = NavScreen.NetworkDiagnostics },
-                                        onNavigateToReliableIncoming = { currentScreen = NavScreen.ReliableIncomingCenter },
-                                        onNavigateToRecordings = { currentScreen = NavScreen.CallRecordings },
-                                        onNavigateToBlocked = { currentScreen = NavScreen.BlockedNumbers },
-                                        onNavigateToDnd = { currentScreen = NavScreen.DndSettings },
-                                        onNavigateToAudioQuality = { currentScreen = NavScreen.AudioQualitySettings },
-                                        onNavigateToRingtone = { currentScreen = NavScreen.RingtoneSettings },
-                                        onNavigateToCodecs = { currentScreen = NavScreen.CodecsSettings },
-                                        onNavigateToCountryDialing = { currentScreen = NavScreen.CountryDialingSettings },
-                                        onNavigateToAbout = { currentScreen = NavScreen.About }
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToDialPadCustomizer = { navigateTo(NavScreen.DialPadCustomizer) },
+                                        onNavigateToCallerIdCustomizer = { navigateTo(NavScreen.CallerIdCustomizer) },
+                                        onNavigateToSipDiagnostics = { navigateTo(NavScreen.SipDiagnostics) },
+                                        onNavigateToNetworkDiagnostics = { navigateTo(NavScreen.NetworkDiagnostics) },
+                                        onNavigateToReliableIncoming = { navigateTo(NavScreen.ReliableIncomingCenter) },
+                                        onNavigateToRecordings = { navigateTo(NavScreen.CallRecordings) },
+                                        onNavigateToBlocked = { navigateTo(NavScreen.BlockedNumbers) },
+                                        onNavigateToDnd = { navigateTo(NavScreen.DndSettings) },
+                                        onNavigateToAudioQuality = { navigateTo(NavScreen.AudioQualitySettings) },
+                                        onNavigateToRingtone = { navigateTo(NavScreen.RingtoneSettings) },
+                                        onNavigateToCodecs = { navigateTo(NavScreen.CodecsSettings) },
+                                        onNavigateToCountryDialing = { navigateTo(NavScreen.CountryDialingSettings) },
+                                        onNavigateToAbout = { navigateTo(NavScreen.About) }
                                     )
 
                                     // Sub-screens
                                     is NavScreen.SipAccounts -> SipAccountsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Dial },
+                                        onBack = { goBack() },
                                         onAddNewAccount = {
                                             accountToEdit = null
-                                            currentScreen = NavScreen.AddEditAccount
+                                            navigateTo(NavScreen.AddEditAccount)
                                         },
                                         onEditAccount = { acc ->
                                             accountToEdit = acc
-                                            currentScreen = NavScreen.AddEditAccount
+                                            navigateTo(NavScreen.AddEditAccount)
                                         }
                                     )
                                     is NavScreen.AddEditAccount -> AddEditAccountScreen(
                                         accountToEdit = accountToEdit,
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.SipAccounts }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.DialPadCustomizer -> DialPadCustomizerScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Dial }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.CallerIdCustomizer -> com.example.ui.screens.customize.CallScreenStudioScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.SipDiagnostics -> SipDiagnosticsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.NetworkDiagnostics -> NetworkDiagnosticsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.ReliableIncomingCenter -> ReliableIncomingCenterScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Dial }
+                                        onBack = { goBack() }
                                     )
                                     // m2: these routes previously fell into
                                     // else -> KeypadScreen. They are the
@@ -382,43 +402,43 @@ class MainActivity : ComponentActivity() {
                                     // no new UI.
                                     is NavScreen.PermissionsCenter, is NavScreen.BatteryBackgroundCenter -> ReliableIncomingCenterScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Dial }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.CallRecordings -> RecordingsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.BlockedNumbers -> BlockedNumbersScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.DndSettings -> DndSettingsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.AudioQualitySettings -> AudioQualityScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.RingtoneSettings -> RingtoneSettingsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.CodecsSettings -> CodecsSettingsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.CountryDialingSettings -> CountryDialingSettingsScreen(
                                         viewModel = viewModel,
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     is NavScreen.About -> AboutScreen(
-                                        onBack = { currentScreen = NavScreen.Settings }
+                                        onBack = { goBack() }
                                     )
                                     else -> KeypadScreen(
                                         viewModel = viewModel,
-                                        onNavigateToAccounts = { currentScreen = NavScreen.SipAccounts },
-                                        onNavigateToCustomizer = { currentScreen = NavScreen.DialPadCustomizer }
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToCustomizer = { navigateTo(NavScreen.DialPadCustomizer) }
                                     )
                                 }
                             }

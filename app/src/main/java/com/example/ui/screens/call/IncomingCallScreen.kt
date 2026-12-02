@@ -132,16 +132,12 @@ fun IncomingCallScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                // The selected design's name, so the active design is
-                // identifiable on a real incoming call at a glance
-                // (Studio fix: without it, the SWIPE_UP designs differ
-                // only in background hue + accent, which look alike).
-                Text(
-                    text = "${design.brand} · ${design.os}",
-                    color = sub,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                // No design/brand name on a real call screen, for any
+                // design — the user does not want "iPhone · iOS" (or
+                // any theme name) on his phone. The design still
+                // applies (background, accent, gesture); its name
+                // stays only in the Studio list, where designs are
+                // picked.
             }
 
             // 2. Middle Section: Avatar & Caller ID (per design)

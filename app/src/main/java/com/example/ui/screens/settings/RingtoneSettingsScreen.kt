@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -80,8 +81,22 @@ fun RingtoneSettingsScreen(
             previewPlayer.stopRinging()
             previewingKey = null
         } else {
-            previewPlayer.startRinging(uri.toString(), withVibration = false)
-            previewingKey = key
+            // The player reports WHY nothing is heard instead of
+            // failing silently (v1.1.9): a muted ring volume or
+            // silent mode gets a one-line hint; a broken file gets
+            // a plain failure toast. Only mark it previewing when
+            // playback actually started.
+            when (previewPlayer.startRinging(uri.toString(), withVibration = false)) {
+                null -> previewingKey = key
+                RingtonePlayer.PlayError.VOLUME_MUTED, RingtonePlayer.PlayError.SILENT_MODE ->
+                    Toast.makeText(
+                        context,
+                        "Ring volume is off — raise the ring volume to hear the preview",
+                        Toast.LENGTH_LONG
+                    ).show()
+                else ->
+                    Toast.makeText(context, "Could not play this ringtone", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

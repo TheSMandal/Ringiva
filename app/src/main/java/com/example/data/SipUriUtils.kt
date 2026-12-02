@@ -185,6 +185,24 @@ object SipUriUtils {
     }
 
     /**
+     * True when a name candidate IS the caller's number in any format
+     * ("919775663225", "+919775663225", "+91 97756 63225",
+     * "9775663225"). A provider that sends the raw digits as the
+     * display name (P-Asserted-Identity / From) must never have those
+     * digits accepted as a "name" — the caller then shows ONLY the
+     * formatted number, once. Digit comparison, never string
+     * inequality: the incoming screen re-derives identity from
+     * already-clean session values, and a string check misses
+     * "919775663225" against the formatted "+91 97756 63225".
+     * A real name never matches: samePhoneNumber is false for
+     * non-numeric strings.
+     */
+    fun isNumberAsName(candidate: String, formattedNumber: String, extractedUser: String): Boolean {
+        return samePhoneNumber(candidate, formattedNumber) ||
+            samePhoneNumber(candidate, extractedUser)
+    }
+
+    /**
      * Name to STORE in call history for a call: never a SIP URI, never
      * a duplicate of the number. Prefers a real name, then the saved
      * contact's name, then the formatted number.
@@ -196,7 +214,9 @@ object SipUriUtils {
             (formatted.isBlank() ||
                 (!samePhoneNumber(candidate, formatted) && candidate != formatted))
         if (candidateIsRealName) return candidate
-        if (!resolvedContactName.isNullOrBlank() && !looksLikeSipUri(resolvedContactName)) {
+        if (!resolvedContactName.isNullOrBlank() && !looksLikeSipUri(resolvedContactName) &&
+            !samePhoneNumber(resolvedContactName, formatted)
+        ) {
             return resolvedContactName
         }
         return formatted.ifBlank { candidate.ifBlank { number } }
@@ -323,14 +343,19 @@ object SipUriUtils {
         // Remote-Party-ID), then the From display name, then the
         // formatted +91 number.
         val nameCandidate = resolvedContactName?.trim()
-            ?.takeIf { it.isNotBlank() && !looksLikeSipUri(it) }
+            ?.takeIf {
+                it.isNotBlank() && !looksLikeSipUri(it) &&
+                    !isNumberAsName(it, formattedNumber, extractedUser)
+            }
             ?: networkDisplayName?.trim()
-                ?.takeIf { it.isNotBlank() && !looksLikeSipUri(it) }
+                ?.takeIf {
+                    it.isNotBlank() && !looksLikeSipUri(it) &&
+                        !isNumberAsName(it, formattedNumber, extractedUser)
+                }
             ?: embeddedName?.takeIf { candidate ->
                 val stripped = candidate.trim().trim('"', '\'', '<', '>', ' ')
                 stripped.isNotBlank() &&
-                    stripped != extractedUser &&
-                    stripped != rawNumberOrUri.trim().trim('"', '\'', '<', '>', ' ') &&
+                    !isNumberAsName(stripped, formattedNumber, extractedUser) &&
                     !looksLikeSipUri(candidate)
             }
 

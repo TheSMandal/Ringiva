@@ -453,7 +453,12 @@ fun ActiveCallScreen(
                 )
             }
 
-            // 3. Bottom: End Call Button (circle or pill per design)
+            // 3. Bottom: End Call Button (circle or pill per design).
+            // PILL is a compact centred 240x56dp pill: the old
+            // widthIn(min=200dp) + fillMaxSize Row stretched it to
+            // the full Column width (~346dp, 87.6% of the screen).
+            // Height stays exactly 56dp; icon, text, padding,
+            // colour, radius and tap behaviour are unchanged.
             if (design.endStyle == EndButtonStyle.PILL) {
                 Surface(
                     shape = RoundedCornerShape(28.dp),
@@ -461,7 +466,7 @@ fun ActiveCallScreen(
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .height(56.dp)
-                        .widthIn(min = 200.dp)
+                        .width(240.dp)
                         .clickable { viewModel.endCall() }
                         .testTag("end_call_button")
                 ) {
@@ -469,7 +474,7 @@ fun ActiveCallScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxHeight()
                             .padding(horizontal = 24.dp)
                     ) {
                         Icon(

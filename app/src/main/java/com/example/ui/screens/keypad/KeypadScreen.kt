@@ -586,8 +586,21 @@ fun KeypadScreen(
                                         // viewBox rendered at 30x19, so the
                                         // scale is non-uniform exactly like
                                         // the SVG width/height attributes.
+                                        // The scale MUST come from the real
+                                        // canvas size in pixels: the canvas
+                                        // is 30x19 DP (70x44px at 2.34x),
+                                        // not 30x19 pixels. The old
+                                        // constants (30f/70f, 19f/48f)
+                                        // shrank the tag to ~30x19 PIXELS
+                                        // (~11x7dp on his phone) — the
+                                        // v1.1.9 check only verified the
+                                        // path shape, never the rendered
+                                        // size. With size.width/70f the
+                                        // 70-unit path spans exactly
+                                        // size.width, so the tag renders
+                                        // at the full 30x19dp.
                                         withTransform({
-                                            scale(scaleX = 30f / 70f, scaleY = 19f / 48f)
+                                            scale(scaleX = size.width / 70f, scaleY = size.height / 48f)
                                         }) {
                                             val tagOutline = Path().apply {
                                                 moveTo(0f, 24f)
@@ -744,8 +757,9 @@ fun KeypadScreen(
 }
 
 /**
- * All / Missed segmented toggle (131x29dp, radius 999).
- * Dark: bg #1C1C1E, ON bg #14532D + text #4ADE80.
+ * All / Missed segmented toggle (150x34dp, radius 999). Text 15.5sp —
+ * the 12.5sp text measured only 18px tall on his phone, far smaller
+ * than Vivo's toggle. Dark: bg #1C1C1E, ON bg #14532D + text #4ADE80.
  * Light: bg #F0F0F0, ON bg #DCFCE7 + text #16A34A.
  */
 @Composable
@@ -760,8 +774,8 @@ private fun RecentsFilterToggle(
     val onText = if (isDarkTheme) VivoToggleOnTextDark else VivoToggleOnTextLight
     Row(
         modifier = modifier
-            .width(131.dp)
-            .height(29.dp)
+            .width(150.dp)
+            .height(34.dp)
             .background(bg, RoundedCornerShape(999.dp))
             .padding(3.dp)
     ) {
@@ -780,7 +794,7 @@ private fun RecentsFilterToggle(
             ) {
                 Text(
                     text = label,
-                    fontSize = 12.5.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (isOn) onText else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -807,9 +821,12 @@ private fun badgeForCall(call: CallRecordEntity): String? {
 
 /**
  * Vivo stock Recent row: 75dp flat row with a divider under it. Direction
- * arrow at left (incoming ↙ green, outgoing ↗ muted, missed ↘ red), name
- * 14sp semibold (missed = red), number + HD badge below, time/date right
- * 11sp muted, 21dp circle chevron "›" opening the detail dialog.
+ * arrow at left (incoming ↙ green, outgoing ↗ muted, missed ↘ red, 20sp
+ * in a 28dp box), name 20sp semibold (missed = red), number/state + HD
+ * badge below at 14sp, time/date right 14sp muted, 21dp circle chevron
+ * "›" opening the detail dialog. Unsaved callers show the telecom
+ * circle under the number ("West Bengal, India") when the series maps
+ * to one unambiguous circle; unknown series show no second line.
  * Row tap still redials. No tap-to-expand anywhere.
  */
 @Composable
@@ -841,6 +858,19 @@ fun RecentCallRow(
     val display = remember(call) {
         com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri)
     }
+    // State line (v1.1.10): for an UNSAVED caller (display.number is
+    // blank — the number is already the main line), show the telecom
+    // circle below the number, e.g. "West Bengal, India" for
+    // +91 97756 63225 — like Vivo's stock dialler. Only when the
+    // series maps to one unambiguous circle; unknown -> null, so no
+    // second line is shown (never guessed, never faked).
+    val stateLine = remember(call, display) {
+        if (display.number.isBlank()) {
+            com.example.data.TelecomCircle.stateLineForNumber(
+                call.callerNumber.ifBlank { call.sipUri }
+            )
+        } else null
+    }
     val (arrow, arrowColor) = when {
         isMissed -> "↘" to VivoMissedRed
         call.callType == "Incoming" -> "↙" to VivoCallGreen
@@ -862,10 +892,10 @@ fun RecentCallRow(
         ) {
             Text(
                 text = arrow,
-                fontSize = 15.sp,
+                fontSize = 20.sp,
                 color = arrowColor,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(22.dp)
+                modifier = Modifier.width(28.dp)
             )
 
             Column(
@@ -874,18 +904,19 @@ fun RecentCallRow(
             ) {
                 Text(
                     text = display.name,
-                    fontSize = 14.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // Second line only for a saved caller (name + number).
-                // An unsaved caller shows the number once, on the main
-                // line — never duplicated below. The HD/VoLTE badge
-                // still shows on its own when there is no second line.
-                if (display.number.isNotBlank() || badge != null) {
+                // Second line: saved caller -> number; unsaved caller
+                // -> state ("West Bengal, India") when the series is
+                // known, otherwise no second line at all. The HD
+                // badge still shows on its own when there is no
+                // second line.
+                if (display.number.isNotBlank() || badge != null || stateLine != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -910,7 +941,15 @@ fun RecentCallRow(
                         if (display.number.isNotBlank()) {
                             Text(
                                 text = display.number,
-                                fontSize = 11.sp,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (stateLine != null) {
+                            Text(
+                                text = stateLine,
+                                fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -922,7 +961,7 @@ fun RecentCallRow(
 
             Text(
                 text = timeStr,
-                fontSize = 11.sp,
+                fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 

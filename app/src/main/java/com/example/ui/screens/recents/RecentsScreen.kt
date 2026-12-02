@@ -207,9 +207,22 @@ fun CallHistoryItem(
     // Display-time sanitising (Fix 4): already-stored rows may carry a
     // raw SIP URI as the name — derive it from the stored number/URI
     // instead. Unsaved: ONLY the +91 number. Saved: name (+ number is
-    // shown on the Dial tab's row, not here).
-    val displayName = remember(call) {
-        com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri).name
+    // shown on the Dial tab's row, not here). v1.1.10: same Vivo-like
+    // sizes as the Dial-tab row (name 20sp, time 14sp, bigger icon)
+    // plus the state line under unsaved numbers.
+    val display = remember(call) {
+        com.example.data.SipUriUtils.historyDisplay(call.callerName, call.callerNumber, call.sipUri)
+    }
+    val displayName = display.name
+    // State line (v1.1.10): unsaved caller (display.number blank) ->
+    // telecom circle under the name, e.g. "West Bengal, India" for
+    // +91 97756 63225. Unknown series -> no line, never guessed.
+    val stateLine = remember(call, display) {
+        if (display.number.isBlank()) {
+            com.example.data.TelecomCircle.stateLineForNumber(
+                call.callerNumber.ifBlank { call.sipUri }
+            )
+        } else null
     }
     val isMissedOrRejected = call.callType == "Missed" || call.callType == "Rejected" || call.callType == "Failed"
 
@@ -250,7 +263,7 @@ fun CallHistoryItem(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(iconColor.copy(alpha = 0.15f)),
                     contentAlignment = Alignment.Center
@@ -259,7 +272,7 @@ fun CallHistoryItem(
                         imageVector = icon,
                         contentDescription = call.callType,
                         tint = iconColor,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
@@ -267,9 +280,17 @@ fun CallHistoryItem(
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.bodyLarge,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isMissedOrRejected) VoiphoneCallRed else MaterialTheme.colorScheme.onSurface
                     )
+                    if (stateLine != null) {
+                        Text(
+                            text = stateLine,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -277,6 +298,7 @@ fun CallHistoryItem(
                         Text(
                             text = timeStr,
                             style = MaterialTheme.typography.bodySmall,
+                            fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text("•", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

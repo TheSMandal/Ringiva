@@ -195,6 +195,79 @@ class SipUriIdentityFixTest {
     }
 
     @Test
+    fun testBuildIdentity_networkNameThatIsTheNumberIsRejected() {
+        // The exact v1.1.10 bug: the provider sends the raw digits as
+        // the display name (P-Asserted-Identity / From), and the old
+        // guard only checked blank + looksLikeSipUri — so
+        // "919775663225" became the primary name with the formatted
+        // number as a duplicate second line.
+        val id = SipUriUtils.buildIdentity(
+            rawName = "919775663225",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            networkDisplayName = "919775663225"
+        )
+        assertEquals("+91 97756 63225", id.displayName)
+        assertEquals("", id.displayNumber)
+        assertFalse(id.isKnownContact)
+    }
+
+    @Test
+    fun testBuildIdentity_numberAsNameInEveryFormatIsRejected() {
+        // The same number in every format the provider / session can
+        // carry it in — none of them is a name.
+        for (digits in listOf("919775663225", "+919775663225", "+91 97756 63225", "9775663225")) {
+            val id = SipUriUtils.buildIdentity(
+                rawName = digits,
+                rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+                networkDisplayName = digits
+            )
+            assertEquals("+91 97756 63225", id.displayName)
+            assertEquals("", id.displayNumber)
+        }
+        // A real network name still shows.
+        val named = SipUriUtils.buildIdentity(
+            rawName = "Rahul Sharma",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            networkDisplayName = "Rahul Sharma"
+        )
+        assertEquals("Rahul Sharma", named.displayName)
+        assertEquals("+91 97756 63225", named.displayNumber)
+    }
+
+    @Test
+    fun testBuildIdentity_rederivationIsIdempotent() {
+        // The incoming screen re-derives identity from the session
+        // (remoteName = already-clean primary, remoteNumber =
+        // already-clean formatted number). Deriving twice must give
+        // the same clean identity — the second pass must not resurrect
+        // the raw digits as a "name".
+        val first = SipUriUtils.buildIdentity(
+            rawName = "919775663225",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            networkDisplayName = "919775663225"
+        )
+        val second = SipUriUtils.buildIdentity(
+            rawName = first.displayName,
+            rawNumberOrUri = first.displayNumber.ifBlank { first.displayName }
+        )
+        assertEquals(first.displayName, second.displayName)
+        assertEquals(first.displayNumber, second.displayNumber)
+    }
+
+    @Test
+    fun testBuildIdentity_savedContactNamedAsDigitsIsRejected() {
+        // A contact saved under the raw digits is the number, not a name.
+        val id = SipUriUtils.buildIdentity(
+            rawName = "919775663225",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            resolvedContactName = "919775663225"
+        )
+        assertEquals("+91 97756 63225", id.displayName)
+        assertEquals("", id.displayNumber)
+        assertTrue(id.isKnownContact)
+    }
+
+    @Test
     fun testNotificationDisplay_blankFallsBack() {
         val blank = SipUriUtils.notificationDisplay("", "")
         assertEquals("", blank.title)

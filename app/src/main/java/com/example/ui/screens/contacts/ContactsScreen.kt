@@ -107,7 +107,9 @@ fun ContactsScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Title row: "Contacts" 22sp + select toggle (38dp circle).
+            // Title row: "Contacts" 27sp + select toggle (38dp circle).
+            // The 22sp title measured only 32px tall on his phone, far
+            // smaller than Vivo's Contacts title.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -117,7 +119,7 @@ fun ContactsScreen(
             ) {
                 Text(
                     text = if (selectMode) "${selectedIds.size} selected" else "Contacts",
-                    fontSize = 22.sp,
+                    fontSize = 27.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -163,15 +165,16 @@ fun ContactsScreen(
                 }
             }
 
-            // Search pill: 31dp tall, radius 999, with the sync refresh
-            // (↻) at the right end, as in the preview.
+            // Search pill: 48dp tall, radius 999, with the sync refresh
+            // (↻) at the right end, as in the preview. The 31dp pill
+            // felt cramped next to Vivo's search box.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 3.dp)
-                    .height(31.dp)
+                    .height(48.dp)
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp)
@@ -180,13 +183,13 @@ fun ContactsScreen(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(23.dp)
                 )
                 Box(modifier = Modifier.weight(1f)) {
                     if (searchQuery.isEmpty()) {
                         Text(
                             text = "Search name, number or SIP URI...",
-                            fontSize = 14.sp,
+                            fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -195,7 +198,7 @@ fun ContactsScreen(
                         onValueChange = { searchQuery = it },
                         singleLine = true,
                         textStyle = TextStyle(
-                            fontSize = 14.sp,
+                            fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier

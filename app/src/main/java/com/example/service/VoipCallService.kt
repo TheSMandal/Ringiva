@@ -234,8 +234,18 @@ class VoipCallService : Service() {
             val uri = com.example.audio.resolveRingtoneUri(
                 applicationContext, prefs.ringtoneConfig.value
             )
-            if (uri != null) ringtonePlayer.startRinging(uri.toString())
-            else ringtonePlayer.startVibrationOnly()
+            if (uri != null) {
+                // A broken custom/phone file must not leave the call
+                // silent: fall back to the phone default ring. A muted
+                // ring volume or silent mode is NOT retried — the
+                // default would be silent too.
+                val error = ringtonePlayer.startRinging(uri.toString())
+                if (error == RingtonePlayer.PlayError.PLAYBACK_FAILED ||
+                    error == RingtonePlayer.PlayError.NO_URI
+                ) {
+                    ringtonePlayer.startRinging()
+                }
+            } else ringtonePlayer.startVibrationOnly()
         } catch (_: Exception) {
             ringtonePlayer.startRinging()
         }
