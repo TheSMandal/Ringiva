@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sip.CallQualityStats
 import com.example.ui.theme.VoiphoneGreen
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @Composable
 fun CallQualityMonitorView(
@@ -25,9 +27,10 @@ fun CallQualityMonitorView(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        elevation = CardDefaults.cardElevation(8.dp)
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, SteelBorder),
+        elevation = CardDefaults.cardElevation(0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -47,7 +50,7 @@ fun CallQualityMonitorView(
                     Icon(
                         imageVector = Icons.Default.Analytics,
                         contentDescription = "Diagnostics",
-                        tint = VoiphoneGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(

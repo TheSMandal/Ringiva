@@ -200,7 +200,7 @@ fun CallerIdCustomizerScreen(
                             },
                             label = { Text(presetTitle, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VoiphoneGreen,
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )

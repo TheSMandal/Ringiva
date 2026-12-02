@@ -19,7 +19,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.preferences.CountryDialingHelper
 import com.example.data.preferences.CountryDialingInfo
-import com.example.ui.theme.VoiphoneGreen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,7 +81,7 @@ fun CountryCodePickerDialog(
                         val isSelected = country.isoCode == selectedCountry.isoCode
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) VoiphoneGreen.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -126,14 +125,14 @@ fun CountryCodePickerDialog(
                                     Text(
                                         text = country.dialCode,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) VoiphoneGreen else MaterialTheme.colorScheme.onSurface,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         fontSize = 14.sp
                                     )
                                     if (isSelected) {
                                         Icon(
                                             imageVector = Icons.Default.Check,
                                             contentDescription = "Selected",
-                                            tint = VoiphoneGreen,
+                                            tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }

@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.DtmfPlayer
 import com.example.data.preferences.DialPadConfig
-import com.example.ui.theme.VoiphoneGreen
+import com.example.ui.theme.SteelBorder
 
 @Immutable
 data class DialKey(
@@ -108,7 +108,8 @@ fun DialPadButton(
         "Outlined" -> Color.Transparent
         "Flat" -> Color.Transparent
         "Glyph" -> Color(0xFF18181B)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = config.transparencyAlpha)
+        // "Filled" (Steel Pro default): white key surface.
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = config.transparencyAlpha)
     }
 
     val contentColor = when {
@@ -119,6 +120,8 @@ fun DialPadButton(
     val border = when (config.backgroundStyle) {
         "Outlined" -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
         "Glyph" -> BorderStroke(1.dp, Color(0xFF3F3F46))
+        // Steel Pro: 1dp steel border on filled keys.
+        "Filled" -> BorderStroke(1.dp, SteelBorder)
         else -> null
     }
 
@@ -132,7 +135,7 @@ fun DialPadButton(
             .clip(shape)
             .combinedClickable(
                 interactionSource = interactionSource,
-                indication = ripple(bounded = true, color = VoiphoneGreen),
+                indication = ripple(bounded = true, color = MaterialTheme.colorScheme.primary),
                 onClick = onPress,
                 onLongClick = onLongPress
             )

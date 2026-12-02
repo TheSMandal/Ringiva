@@ -16,6 +16,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.DeviceContactsHelper
 import com.example.data.entity.ContactEntity
 import com.example.ui.theme.VoiphoneGreen
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @Composable
 fun AddEditContactDialog(
@@ -86,7 +88,8 @@ fun AddEditContactDialog(
                 if (contact == null) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, SteelBorder)
                     ) {
                         Row(
                             modifier = Modifier
@@ -147,7 +150,7 @@ fun AddEditContactDialog(
                     }
                 },
                 enabled = name.isNotBlank() && primaryNumber.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
                 Text("Save Contact")
             }

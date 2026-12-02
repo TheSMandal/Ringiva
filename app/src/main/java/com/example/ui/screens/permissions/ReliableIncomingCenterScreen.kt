@@ -29,6 +29,8 @@ import com.example.sip.NetworkMonitoringManager
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 data class ReliableStatusItem(
     val title: String,
@@ -248,8 +250,10 @@ fun ReliableIncomingCenterScreen(
             // Manufacturer Specific Background Guidance
             if (isKnownAggressiveManufacturer) {
                 Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, SteelBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -263,7 +267,7 @@ fun ReliableIncomingCenterScreen(
                             Icon(
                                 imageVector = Icons.Default.PhoneAndroid,
                                 contentDescription = null,
-                                tint = VoiphoneGreen,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
@@ -296,8 +300,10 @@ fun ReliableIncomingCenterScreen(
             // Individual Component Status Rows
             items.forEach { item ->
                 Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, SteelBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(

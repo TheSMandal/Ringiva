@@ -11,7 +11,7 @@ import androidx.compose.ui.graphics.Color
  * Dark Mode:
  * Pure black background (#000000), surface (#121212), rounded cards (#1C1C1E),
  * white primary text (#FFFFFF), subtle gray secondary text (#8E8E93),
- * vibrant VoIPhone green accent (#25D366).
+ * vibrant VoIPhone green accent (#22C55E).
  */
 private val DarkColorScheme = darkColorScheme(
     primary = VoiphoneGreen,
@@ -30,17 +30,17 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 /**
- * Light Mode:
- * Clean bright background (#F8FAFC), surface (#FFFFFF), crisp cards (#F1F5F9),
- * dark slate primary text (#0F172A), muted slate secondary text (#64748B),
- * vibrant VoIPhone green accent (#25D366).
+ * Light Mode — Steel Pro (#10):
+ * Clean slate background (#F1F5F9), surface (#FFFFFF), dark slate primary
+ * text (#0F172A), muted slate secondary text (#64748B), steel blue accent
+ * (#2563EB) with a 1px steel border (#CBD5E1) on cards and rows.
  */
 private val LightColorScheme = lightColorScheme(
-    primary = VoiphoneGreen,
+    primary = SteelBlue,
     onPrimary = Color.White,
-    primaryContainer = VoiphoneGreenLight,
-    onPrimaryContainer = Color.Black,
-    secondary = VoiphoneGreenDark,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = SteelBlueLight,
     onSecondary = Color.White,
     background = VoiphoneLightBg,
     onBackground = VoiphoneLightTextPrimary,
@@ -48,7 +48,7 @@ private val LightColorScheme = lightColorScheme(
     onSurface = VoiphoneLightTextPrimary,
     surfaceVariant = VoiphoneLightCard,
     onSurfaceVariant = VoiphoneLightTextSecondary,
-    outline = Color(0xFFE2E8F0)
+    outline = SteelBorder
 )
 
 /**

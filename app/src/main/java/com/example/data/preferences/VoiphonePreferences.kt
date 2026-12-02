@@ -9,19 +9,19 @@ import kotlinx.coroutines.flow.asStateFlow
 
 @Immutable
 data class DialPadConfig(
-    val preset: String = "Voiphone Premium",
-    val buttonSizeDp: Int = 72,
-    val spacingDp: Int = 14,
-    val cornerRadiusDp: Int = 36,
-    val numberFontSizeSp: Int = 28,
-    val letterFontSizeSp: Int = 11,
+    val preset: String = "Steel Pro",
+    val buttonSizeDp: Int = 58,
+    val spacingDp: Int = 12,
+    val cornerRadiusDp: Int = 18,
+    val numberFontSizeSp: Int = 26,
+    val letterFontSizeSp: Int = 10,
     val isBold: Boolean = true,
     val hapticFeedback: Boolean = true,
     val buttonSound: Boolean = true,
     val animatedPress: Boolean = true,
     val backgroundStyle: String = "Filled", // Filled, Glass, Outlined, Flat, Glyph
     val transparencyAlpha: Float = 1.0f,
-    val density: String = "Comfortable" // Compact, Comfortable, Spacious
+    val density: String = "Compact" // Compact, Comfortable, Spacious
 )
 
 @Immutable
@@ -132,21 +132,59 @@ class VoiphonePreferences(context: Context) {
     }
 
     private fun loadDialPadConfig(): DialPadConfig {
-        return DialPadConfig(
-            preset = prefs.getString("dp_preset", "Voiphone Premium") ?: "Voiphone Premium",
-            buttonSizeDp = prefs.getInt("dp_btn_size", 72),
-            spacingDp = prefs.getInt("dp_spacing", 14),
-            cornerRadiusDp = prefs.getInt("dp_radius", 36),
-            numberFontSizeSp = prefs.getInt("dp_num_size", 28),
-            letterFontSizeSp = prefs.getInt("dp_let_size", 11),
+        val config = DialPadConfig(
+            preset = prefs.getString("dp_preset", "Steel Pro") ?: "Steel Pro",
+            buttonSizeDp = prefs.getInt("dp_btn_size", 58),
+            spacingDp = prefs.getInt("dp_spacing", 12),
+            cornerRadiusDp = prefs.getInt("dp_radius", 18),
+            numberFontSizeSp = prefs.getInt("dp_num_size", 26),
+            letterFontSizeSp = prefs.getInt("dp_let_size", 10),
             isBold = prefs.getBoolean("dp_bold", true),
             hapticFeedback = prefs.getBoolean("dp_haptic", true),
             buttonSound = prefs.getBoolean("dp_sound", true),
             animatedPress = prefs.getBoolean("dp_anim", true),
             backgroundStyle = prefs.getString("dp_bg_style", "Filled") ?: "Filled",
             transparencyAlpha = prefs.getFloat("dp_alpha", 1.0f),
-            density = prefs.getString("dp_density", "Comfortable") ?: "Comfortable"
+            density = prefs.getString("dp_density", "Compact") ?: "Compact"
         )
+        // One-time Steel Pro migration (REQUIRED for existing installs):
+        // changing defaults alone does not change a phone that already
+        // has the old 72/14/36 "Voiphone Premium" values stored. If the
+        // stored config is exactly the old defaults, switch it to Steel
+        // Pro and persist it. Any value differing from the old defaults
+        // means the user customised it — leave it untouched. Runs once,
+        // guarded by dp_migrated_steelpro.
+        if (!prefs.getBoolean("dp_migrated_steelpro", false)) {
+            val editor = prefs.edit().putBoolean("dp_migrated_steelpro", true)
+            val isOldDefault = config.preset == "Voiphone Premium" &&
+                config.buttonSizeDp == 72 &&
+                config.spacingDp == 14 &&
+                config.cornerRadiusDp == 36 &&
+                config.numberFontSizeSp == 28 &&
+                config.letterFontSizeSp == 11
+            if (isOldDefault) {
+                val steel = config.copy(
+                    preset = "Steel Pro",
+                    buttonSizeDp = 58,
+                    spacingDp = 12,
+                    cornerRadiusDp = 18,
+                    numberFontSizeSp = 26,
+                    letterFontSizeSp = 10,
+                    density = "Compact"
+                )
+                editor.putString("dp_preset", steel.preset)
+                    .putInt("dp_btn_size", steel.buttonSizeDp)
+                    .putInt("dp_spacing", steel.spacingDp)
+                    .putInt("dp_radius", steel.cornerRadiusDp)
+                    .putInt("dp_num_size", steel.numberFontSizeSp)
+                    .putInt("dp_let_size", steel.letterFontSizeSp)
+                    .putString("dp_density", steel.density)
+                editor.apply()
+                return steel
+            }
+            editor.apply()
+        }
+        return config
     }
 
     // Caller ID

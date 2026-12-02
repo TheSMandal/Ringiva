@@ -103,7 +103,7 @@ fun CallScreenStudioScreen(
                             draftConfig = CallScreenConfig.getPresetConfig("Vivo")
                         }
                     ) {
-                        Text("Reset", color = VoiphoneGreen)
+                        Text("Reset", color = MaterialTheme.colorScheme.primary)
                     }
                 }
             )
@@ -373,7 +373,7 @@ fun CallScreenStudioScreen(
                     text = "STYLE PRESETS",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
 
                 Row(
@@ -389,7 +389,7 @@ fun CallScreenStudioScreen(
                             },
                             label = { Text(presetName) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VoiphoneGreen,
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = Color.White
                             )
                         )
@@ -406,7 +406,7 @@ fun CallScreenStudioScreen(
                     text = "BACKGROUND TYPE",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
 
                 TabRow(
@@ -449,7 +449,7 @@ fun CallScreenStudioScreen(
                                             draftConfig = draftConfig.copy(gradientId = id, preset = "Custom")
                                         }
                                         .then(
-                                            if (isSelected) Modifier.border(2.5.dp, VoiphoneGreen, RoundedCornerShape(12.dp))
+                                            if (isSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                                             else Modifier
                                         ),
                                     shape = RoundedCornerShape(12.dp)
@@ -487,7 +487,7 @@ fun CallScreenStudioScreen(
                                             draftConfig = draftConfig.copy(solidColorHex = hex, preset = "Custom")
                                         }
                                         .then(
-                                            if (isSelected) Modifier.border(2.5.dp, VoiphoneGreen, RoundedCornerShape(12.dp))
+                                            if (isSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                                             else Modifier
                                         ),
                                     shape = RoundedCornerShape(12.dp)
@@ -521,7 +521,7 @@ fun CallScreenStudioScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -558,7 +558,7 @@ fun CallScreenStudioScreen(
                     text = "ACTION BUTTON SHAPE",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -568,7 +568,7 @@ fun CallScreenStudioScreen(
                             onClick = { draftConfig = draftConfig.copy(buttonShape = shape, preset = "Custom") },
                             label = { Text(shape) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VoiphoneGreen,
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = Color.White
                             )
                         )
@@ -581,7 +581,7 @@ fun CallScreenStudioScreen(
                     text = "AVATAR STYLE",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
 
                 Row(
@@ -599,7 +599,7 @@ fun CallScreenStudioScreen(
                             onClick = { draftConfig = draftConfig.copy(avatarStyle = style, preset = "Custom") },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VoiphoneGreen,
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = Color.White
                             )
                         )
@@ -655,7 +655,7 @@ fun CallScreenStudioScreen(
                     viewModel.updateCallScreenConfig(draftConfig)
                     onBack()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

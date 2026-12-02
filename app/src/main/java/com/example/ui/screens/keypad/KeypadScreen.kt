@@ -1,8 +1,11 @@
 package com.example.ui.screens.keypad
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -22,12 +25,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +46,9 @@ import com.example.data.preferences.DialPadConfig
 import com.example.ui.components.CountryCodePickerDialog
 import com.example.ui.screens.contacts.AddEditContactDialog
 import com.example.ui.screens.recents.CallDetailDialog
+import com.example.ui.theme.SteelBorder
+import com.example.ui.theme.SteelCallGreen
+import com.example.ui.theme.SteelGreenDark
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
@@ -147,30 +156,48 @@ fun KeypadScreen(
                         }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(callHistory, key = { it.id }) { call ->
-                            RecentCallCard(
-                                call = call,
-                                onClick = {
-                                    viewModel.makeCall(call.callerNumber, call.callerName)
-                                },
-                                onInfoClick = {
-                                    selectedCallForDetail = call
-                                }
-                            )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Drag-handle grip (visual cue only — not a button,
+                        // no click action) at the top of the Recent list.
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(top = 8.dp)
+                                .size(width = 44.dp, height = 5.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(callHistory, key = { it.id }) { call ->
+                                RecentCallCard(
+                                    call = call,
+                                    onClick = {
+                                        viewModel.makeCall(call.callerNumber, call.callerName)
+                                    },
+                                    onInfoClick = {
+                                        selectedCallForDetail = call
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // Lower Content: Entered Number Display & Coordinated Collapsible Dialpad
+            // Top shadow is approximated with 2dp elevation (preview CSS:
+            // 0 -8px 18px rgba(0,0,0,.07)).
             Surface(
                 color = MaterialTheme.colorScheme.background,
+                shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -194,7 +221,7 @@ fun KeypadScreen(
                                 ) {
                                     Text(
                                         text = matched.name,
-                                        color = VoiphoneGreen,
+                                        color = SteelGreenDark,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -219,15 +246,15 @@ fun KeypadScreen(
                                     Icon(
                                         imageVector = Icons.Default.PersonAdd,
                                         contentDescription = "Save Contact",
-                                        tint = VoiphoneGreen,
+                                        tint = SteelGreenDark,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = "Save as Contact",
-                                        color = VoiphoneGreen,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        color = SteelGreenDark,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
@@ -235,7 +262,7 @@ fun KeypadScreen(
                             Text(
                                 text = enteredNumber,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 32.sp,
+                                fontSize = 34.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -244,11 +271,21 @@ fun KeypadScreen(
                         }
                     }
 
-                    // Collapsible Dial Pad
+                    // Collapsible Dial Pad — slide (transform-only) + fade,
+                    // 320ms FastOutSlowInEasing. The old expand/shrink
+                    // height animation never played (v10 defect: the height
+                    // animation + re-render swallowed the slide).
+                    // Finger-follow is NOT implemented: the binary slide with
+                    // the 14px trigger is the required behaviour; a
+                    // half-working follow would be worse than the slide.
                     AnimatedVisibility(
                         visible = isKeypadVisible,
-                        enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
-                        exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(180))
+                        enter = slideInVertically(
+                            animationSpec = tween(320, easing = FastOutSlowInEasing)
+                        ) { it } + fadeIn(animationSpec = tween(320)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(320, easing = FastOutSlowInEasing)
+                        ) { it } + fadeOut(animationSpec = tween(320))
                     ) {
                         Column(
                             modifier = Modifier
@@ -271,7 +308,11 @@ fun KeypadScreen(
 
                             Spacer(Modifier.height(8.dp))
 
-                            // Bottom Action Row: Hide Keypad Toggle | Prominent Call Button | Backspace / Country Code
+                            // Bottom Action Row: Spacer (keeps the call
+                            // button centred) | Prominent Call Button |
+                            // Backspace / Country Code. The KeyboardHide
+                            // toggle is removed — hide is via scroll-hide
+                            // and the restore tile; tap-to-hide is not used.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -279,18 +320,9 @@ fun KeypadScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                // Left: Keypad hide toggle button
-                                IconButton(
-                                    onClick = { isKeypadVisible = false },
-                                    modifier = Modifier.size(52.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardHide,
-                                        contentDescription = "Hide Keypad",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
+                                // Left: fixed spacer, same size as the
+                                // right-hand action, so Call stays centred.
+                                Spacer(Modifier.width(52.dp))
 
                                 // Center: Prominent Green Call Button
                                 Surface(
@@ -372,37 +404,56 @@ fun KeypadScreen(
                         }
                     }
 
-                    // Floating expand button when keypad is hidden
-                    if (!isKeypadVisible) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = VoiphoneGreen,
-                                shadowElevation = 6.dp,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clickable { isKeypadVisible = true }
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Dialpad,
-                                        contentDescription = "Show Keypad",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
+                }
+            }
+        }
+
+        // Dial-pad restore tile (bottom-left, Vivo style) when the keypad
+        // is hidden. Theme-aware: light tile in light mode, dark tile in
+        // dark mode; the green #22C55E glyph is the same in both.
+        // 92dp bottom clears the 74dp dock zone with 18dp clearance.
+        if (!isKeypadVisible) {
+            val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (isDarkTheme) Color(0xFF1C1C1E) else MaterialTheme.colorScheme.surface,
+                border = if (isDarkTheme) null else BorderStroke(1.dp, SteelBorder),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 18.dp, bottom = 92.dp)
+                    .size(56.dp)
+                    .clickable { isKeypadVisible = true }
+                    .semantics { contentDescription = "Show keypad" }
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    // Vivo tile glyph: 3x2 green dots + one small dot below.
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        repeat(2) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                repeat(3) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .background(SteelCallGreen, CircleShape)
                                     )
                                 }
                             }
                         }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(
+                                if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                CircleShape
+                            )
+                    )
                 }
             }
         }
@@ -556,7 +607,9 @@ fun KeypadDigitButton(
 ) {
     Surface(
         shape = RoundedCornerShape(cornerRadiusDp.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
+        shadowElevation = 2.dp,
         modifier = modifier
             .size(buttonSizeDp.coerceIn(54, 76).dp)
             .clip(RoundedCornerShape(cornerRadiusDp.dp))
@@ -621,8 +674,9 @@ fun RecentCallCard(
     val titleColor = if (isMissed) VoiphoneCallRed else MaterialTheme.colorScheme.onSurface
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
         modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }
@@ -631,7 +685,7 @@ fun RecentCallCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -643,9 +697,10 @@ fun RecentCallCard(
                 // Avatar circle with initial
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface),
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, Color(0xFFE5E7EB), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     val initial = (call.callerName.ifBlank { call.callerNumber }).take(1).uppercase()
@@ -701,20 +756,29 @@ fun RecentCallCard(
             ) {
                 Text(
                     text = timeStr,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                IconButton(
-                    onClick = onInfoClick,
-                    modifier = Modifier.size(32.dp)
+                // Info button: grey circle with a white "i"
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF9AA3AD),
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clickable { onInfoClick() }
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = "Call Details",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Text(
+                            text = "i",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

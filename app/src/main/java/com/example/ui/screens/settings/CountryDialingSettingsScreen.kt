@@ -20,8 +20,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.preferences.CountryDialingHelper
 import com.example.ui.components.CountryCodePickerDialog
-import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,8 +57,10 @@ fun CountryDialingSettingsScreen(
         ) {
             // Header card
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -67,7 +70,7 @@ fun CountryDialingSettingsScreen(
                     Icon(
                         imageVector = Icons.Default.Public,
                         contentDescription = null,
-                        tint = VoiphoneGreen,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(32.dp)
                     )
                     Column {
@@ -88,7 +91,9 @@ fun CountryDialingSettingsScreen(
             // Current Default Country Selection Row
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -165,8 +170,10 @@ fun CountryDialingSettingsScreen(
 
             // Dialing Rules & Explanation Card
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),

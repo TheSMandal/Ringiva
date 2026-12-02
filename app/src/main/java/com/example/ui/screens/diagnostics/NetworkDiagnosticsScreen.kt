@@ -19,6 +19,8 @@ import com.example.sip.StunResult
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,8 +59,10 @@ fun NetworkDiagnosticsScreen(
         ) {
             // Current Active Interface
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -71,7 +75,7 @@ fun NetworkDiagnosticsScreen(
                         Icon(
                             imageVector = Icons.Default.Wifi,
                             contentDescription = null,
-                            tint = VoiphoneGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
                             text = "Active Network Interface",
@@ -108,8 +112,10 @@ fun NetworkDiagnosticsScreen(
 
             // STUN NAT Traversal Card
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -122,7 +128,7 @@ fun NetworkDiagnosticsScreen(
                         Icon(
                             imageVector = Icons.Default.Router,
                             contentDescription = null,
-                            tint = VoiphoneGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
                             text = "STUN & NAT Traversal (RFC 5389)",
@@ -179,7 +185,7 @@ fun NetworkDiagnosticsScreen(
                             }
                         },
                         enabled = !isTesting,
-                        colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(if (isTesting) "Probing Network..." else "Run STUN & DNS Probe")
@@ -190,8 +196,10 @@ fun NetworkDiagnosticsScreen(
             // DNS Resolution Card
             if (dnsResult != null) {
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, SteelBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -201,7 +209,7 @@ fun NetworkDiagnosticsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = VoiphoneGreen)
+                            Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Text(
                                 text = "DNS Endpoint Lookup",
                                 style = MaterialTheme.typography.titleMedium,

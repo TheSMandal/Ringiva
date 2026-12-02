@@ -25,6 +25,8 @@ import com.example.ui.components.SipRegistrationBadge
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,7 +53,7 @@ fun SipAccountsScreen(
                 },
                 actions = {
                     IconButton(onClick = onAddNewAccount) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Account", tint = VoiphoneGreen)
+                        Icon(Icons.Default.Add, contentDescription = "Add Account", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             )
@@ -59,7 +61,7 @@ fun SipAccountsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onAddNewAccount,
-                containerColor = VoiphoneGreen,
+                containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("add_sip_account_fab")
             ) {
@@ -96,7 +98,7 @@ fun SipAccountsScreen(
                         )
                         Button(
                             onClick = onAddNewAccount,
-                            colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
                             Text("Configure SIP Account")
                         }
@@ -146,8 +148,10 @@ fun AccountItemCard(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, SteelBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier
             .fillMaxWidth()
             .clickable { onEdit() }
@@ -240,7 +244,7 @@ fun AccountItemCard(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp)
                         ) {
-                            Text("Set Default", fontSize = 12.sp, color = VoiphoneGreen)
+                            Text("Set Default", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }

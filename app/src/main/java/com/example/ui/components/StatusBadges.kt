@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sip.CallQualityRating
+import com.example.ui.theme.SteelGreenDark
+import com.example.ui.theme.SteelGreenTint
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 
@@ -28,7 +30,7 @@ fun SipRegistrationBadge(
     modifier: Modifier = Modifier
 ) {
     val (bgColor, textColor, icon) = when (status) {
-        "Registered" -> Triple(VoiphoneGreen.copy(alpha = 0.15f), VoiphoneGreen, Icons.Default.CheckCircle)
+        "Registered" -> Triple(SteelGreenTint, SteelGreenDark, Icons.Default.CheckCircle)
         "Registering" -> Triple(Color(0xFF3B82F6).copy(alpha = 0.15f), Color(0xFF3B82F6), Icons.Default.Sync)
         "Registration Failed" -> Triple(VoiphoneCallRed.copy(alpha = 0.15f), VoiphoneCallRed, Icons.Default.Error)
         else -> Triple(Color.Gray.copy(alpha = 0.15f), Color.Gray, null)
@@ -36,8 +38,8 @@ fun SipRegistrationBadge(
 
     Row(
         modifier = modifier
-            .background(bgColor, RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .background(bgColor, RoundedCornerShape(999.dp))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -58,8 +60,8 @@ fun SipRegistrationBadge(
         Text(
             text = status,
             color = textColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
         )
     }
 }

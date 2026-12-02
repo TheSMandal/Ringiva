@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.entity.SipAccountEntity
 import com.example.data.security.KeystoreHelper
-import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +78,7 @@ fun AddEditAccountScreen(
                     TextButton(
                         onClick = { isAdvancedMode = !isAdvancedMode }
                     ) {
-                        Text(if (isAdvancedMode) "Basic" else "Advanced", color = VoiphoneGreen)
+                        Text(if (isAdvancedMode) "Basic" else "Advanced", color = MaterialTheme.colorScheme.primary)
                     }
                 }
             )
@@ -246,7 +245,7 @@ fun AddEditAccountScreen(
                 Text(
                     text = "Advanced SIP & NAT Parameters",
                     fontWeight = FontWeight.Bold,
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
 
                 OutlinedTextField(
@@ -369,7 +368,7 @@ fun AddEditAccountScreen(
                         .weight(1f)
                         .testTag("save_account_button"),
                     enabled = sipUsername.isNotBlank() && sipDomain.isNotBlank() && password.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))

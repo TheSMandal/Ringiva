@@ -32,6 +32,8 @@ import com.example.data.SipUriUtils
 import com.example.data.entity.ContactEntity
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @Composable
 fun ContactDetailDialog(
@@ -350,8 +352,9 @@ private fun ContactDetailInfoRow(
     onCopy: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -369,7 +372,7 @@ private fun ContactDetailInfoRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = VoiphoneGreen,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
                 Column {

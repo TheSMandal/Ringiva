@@ -31,6 +31,8 @@ import com.example.BuildConfig
 import com.example.DeveloperConfig
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,8 +101,10 @@ fun AboutScreen(
 
             // Developer Card
             Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -194,8 +198,10 @@ fun AboutScreen(
 
             // Technical Architecture & Version Card
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -250,7 +256,7 @@ fun SocialLinkButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = VoiphoneGreen,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(

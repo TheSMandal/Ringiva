@@ -28,6 +28,8 @@ import com.example.data.entity.ContactEntity
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @Composable
 fun FavoritesScreen(
@@ -66,7 +68,7 @@ fun FavoritesScreen(
             }
 
             TextButton(onClick = onNavigateToContacts) {
-                Text("Manage", color = VoiphoneGreen)
+                Text("Manage", color = MaterialTheme.colorScheme.primary)
             }
         }
 
@@ -94,7 +96,7 @@ fun FavoritesScreen(
                     )
                     Button(
                         onClick = onNavigateToContacts,
-                        colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Text("Go to Contacts")
                     }
@@ -125,8 +127,9 @@ fun FavoriteGridCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
         modifier = modifier
             .fillMaxWidth()
             .clickable { onCallClick() }

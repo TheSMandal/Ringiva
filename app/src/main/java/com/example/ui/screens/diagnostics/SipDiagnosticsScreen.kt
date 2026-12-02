@@ -20,6 +20,8 @@ import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 data class DiagnosticStep(
     val title: String,
@@ -100,8 +102,10 @@ fun SipDiagnosticsScreen(
         ) {
             // Header summary
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -186,7 +190,7 @@ fun SipDiagnosticsScreen(
                                 isRunningAll = false
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         enabled = !isRunningAll,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -215,7 +219,9 @@ fun SipDiagnosticsScreen(
 fun DiagnosticStepCard(step: DiagnosticStep) {
     Card(
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, SteelBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(

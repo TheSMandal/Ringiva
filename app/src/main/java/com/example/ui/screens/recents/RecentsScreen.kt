@@ -31,6 +31,8 @@ import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
 import java.text.SimpleDateFormat
 import java.util.*
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +80,7 @@ fun RecentsScreen(
                     label = { Text(tabTitle) },
                     modifier = Modifier.padding(end = 6.dp),
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = VoiphoneGreen,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
                         selectedLabelColor = Color.White
                     )
                 )
@@ -206,8 +208,9 @@ fun CallHistoryItem(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
         modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }

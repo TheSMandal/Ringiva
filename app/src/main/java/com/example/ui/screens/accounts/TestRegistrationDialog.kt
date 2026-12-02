@@ -40,7 +40,7 @@ fun TestRegistrationDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    CircularProgressIndicator(color = VoiphoneGreen)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Text(
                         text = "Connecting to SIP server & performing RFC 3261 digest handshake...",
                         style = MaterialTheme.typography.bodyMedium,

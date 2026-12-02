@@ -19,8 +19,9 @@ import androidx.compose.ui.unit.sp
 import com.example.data.preferences.DialPadConfig
 import com.example.ui.components.DialPadPresets
 import com.example.ui.components.DialPadView
-import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,8 +64,9 @@ fun DialPadCustomizerScreen(
         ) {
             // Live Interactive Preview Box
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, SteelBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -78,7 +80,7 @@ fun DialPadCustomizerScreen(
                         text = "LIVE INTERACTIVE PREVIEW (${previewConfig.preset})",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = VoiphoneGreen,
+                        color = MaterialTheme.colorScheme.primary,
                         letterSpacing = 1.sp
                     )
 
@@ -114,7 +116,7 @@ fun DialPadCustomizerScreen(
                             },
                             label = { Text(presetItem.preset, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = VoiphoneGreen,
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                             )
                         )

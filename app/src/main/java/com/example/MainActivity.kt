@@ -9,13 +9,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,7 +50,9 @@ import com.example.ui.screens.settings.AudioQualityScreen
 import com.example.ui.screens.settings.CodecsSettingsScreen
 import com.example.ui.screens.settings.CountryDialingSettingsScreen
 import com.example.ui.screens.settings.SettingsScreen
-import com.example.ui.theme.VoiphoneGreen
+import com.example.ui.theme.SteelDockInactive
+import com.example.ui.theme.SteelGreenDark
+import com.example.ui.theme.SteelTeal
 import com.example.ui.theme.VoiphoneTheme
 import com.example.ui.viewmodel.VoiphoneViewModel
 
@@ -188,7 +197,9 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier.fillMaxSize()
                         ) { paddingValues ->
-                            Box(modifier = Modifier.padding(paddingValues)) {
+                            // 12dp extra clearance below the floating dock
+                            // (dock zone 74dp + 12dp = 86dp, as in the preview).
+                            Box(modifier = Modifier.padding(paddingValues).padding(bottom = 12.dp)) {
                                 when (currentScreen) {
                                     // 4 Main Tabs
                                     is NavScreen.Dial, is NavScreen.Keypad, is NavScreen.Recents -> KeypadScreen(
@@ -309,116 +320,148 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 4-Tab Bottom Navigation matching Vivo Stock Phone:
+ * 4-Tab Bottom Navigation — Zayn Play floating glass dock:
  * 1. Dial (Keypad + Recent Calls)
  * 2. Contacts
  * 3. Favourites
  * 4. Settings
+ *
+ * Translucent white (82%) + shadow, 64dp tall, 16dp side margins, 10dp
+ * bottom gap. Selected tab is a fixed green-to-teal gradient pill
+ * (#16A34A -> #14B8A6) with white icon + label; unselected tabs are
+ * #6B7280.
+ *
+ * Limitation (honest): true backdrop blur (CSS backdrop-filter: blur)
+ * has no Compose equivalent — content scrolling underneath the dock is
+ * NOT visibly blurred the way the HTML preview blurs it. Modifier.blur()
+ * blurs the composable itself, not the background, so it cannot
+ * reproduce this.
  */
 @Composable
 fun VoiphoneBottomNav(
     currentScreen: NavScreen,
     onSelectTab: (NavScreen) -> Unit
 ) {
-    val unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+    // The theme mode is not passed in here (signature kept), so detect
+    // dark mode from the background luminance: light #F1F5F9 vs dark #000000.
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val dockColor = if (isDarkTheme) {
+        Color(0xFF1C1C1E).copy(alpha = 0.85f)
+    } else {
+        Color.White.copy(alpha = 0.82f)
+    }
 
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 3.dp,
-        windowInsets = WindowInsets.navigationBars
+    val isDialSelected = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
+    val isContactsSelected = currentScreen == NavScreen.Contacts
+    val isFavSelected = currentScreen == NavScreen.Favorites
+    val isSettingsSelected = currentScreen == NavScreen.Settings
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
     ) {
-        val isDialSelected = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
-
-        // 1. Dial
-        NavigationBarItem(
-            selected = isDialSelected,
-            onClick = { onSelectTab(NavScreen.Dial) },
-            icon = { Icon(Icons.Default.Dialpad, contentDescription = "Dial") },
-            label = {
-                Text(
-                    "Dial",
-                    fontSize = 11.sp,
-                    fontWeight = if (isDialSelected) FontWeight.Bold else FontWeight.Normal
+        Surface(
+            shape = RoundedCornerShape(32.dp),
+            color = dockColor,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DockTab(
+                    selected = isDialSelected,
+                    icon = Icons.Default.Dialpad,
+                    label = "Dial",
+                    contentDescription = "Dial",
+                    testTag = "nav_dial",
+                    onClick = { onSelectTab(NavScreen.Dial) }
                 )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = VoiphoneGreen,
-                selectedTextColor = VoiphoneGreen,
-                unselectedIconColor = unselectedColor,
-                unselectedTextColor = unselectedColor,
-                indicatorColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag("nav_dial")
-        )
-
-        // 2. Contacts
-        val isContactsSelected = currentScreen == NavScreen.Contacts
-        NavigationBarItem(
-            selected = isContactsSelected,
-            onClick = { onSelectTab(NavScreen.Contacts) },
-            icon = { Icon(Icons.Default.Contacts, contentDescription = "Contacts") },
-            label = {
-                Text(
-                    "Contacts",
-                    fontSize = 11.sp,
-                    fontWeight = if (isContactsSelected) FontWeight.Bold else FontWeight.Normal
+                DockTab(
+                    selected = isContactsSelected,
+                    icon = Icons.Default.Person,
+                    label = "Contacts",
+                    contentDescription = "Contacts",
+                    testTag = "nav_contacts",
+                    onClick = { onSelectTab(NavScreen.Contacts) }
                 )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = VoiphoneGreen,
-                selectedTextColor = VoiphoneGreen,
-                unselectedIconColor = unselectedColor,
-                unselectedTextColor = unselectedColor,
-                indicatorColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag("nav_contacts")
-        )
-
-        // 3. Favourites
-        val isFavSelected = currentScreen == NavScreen.Favorites
-        NavigationBarItem(
-            selected = isFavSelected,
-            onClick = { onSelectTab(NavScreen.Favorites) },
-            icon = { Icon(Icons.Default.Star, contentDescription = "Favourites") },
-            label = {
-                Text(
-                    "Favourites",
-                    fontSize = 11.sp,
-                    fontWeight = if (isFavSelected) FontWeight.Bold else FontWeight.Normal
+                DockTab(
+                    selected = isFavSelected,
+                    icon = Icons.Default.Star,
+                    label = "Favourites",
+                    contentDescription = "Favourites",
+                    testTag = "nav_favorites",
+                    onClick = { onSelectTab(NavScreen.Favorites) }
                 )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = VoiphoneGreen,
-                selectedTextColor = VoiphoneGreen,
-                unselectedIconColor = unselectedColor,
-                unselectedTextColor = unselectedColor,
-                indicatorColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag("nav_favorites")
-        )
-
-        // 4. Settings
-        val isSettingsSelected = currentScreen == NavScreen.Settings
-        NavigationBarItem(
-            selected = isSettingsSelected,
-            onClick = { onSelectTab(NavScreen.Settings) },
-            icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-            label = {
-                Text(
-                    "Settings",
-                    fontSize = 11.sp,
-                    fontWeight = if (isSettingsSelected) FontWeight.Bold else FontWeight.Normal
+                DockTab(
+                    selected = isSettingsSelected,
+                    icon = Icons.Default.Settings,
+                    label = "Settings",
+                    contentDescription = "Settings",
+                    testTag = "nav_settings",
+                    onClick = { onSelectTab(NavScreen.Settings) }
                 )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = VoiphoneGreen,
-                selectedTextColor = VoiphoneGreen,
-                unselectedIconColor = unselectedColor,
-                unselectedTextColor = unselectedColor,
-                indicatorColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag("nav_settings")
-        )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color.Transparent,
+        shadowElevation = if (selected) 4.dp else 0.dp,
+        modifier = modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable { onClick() }
+            .testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (selected) {
+                        Modifier.background(
+                            Brush.linearGradient(listOf(SteelGreenDark, SteelTeal)),
+                            RoundedCornerShape(999.dp)
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (selected) Color.White else SteelDockInactive,
+                    modifier = Modifier.size(24.dp)
+                )
+                Text(
+                    text = label,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) Color.White else SteelDockInactive
+                )
+            }
+        }
     }
 }

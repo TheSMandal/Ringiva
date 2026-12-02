@@ -4,6 +4,19 @@ import com.example.data.preferences.DialPadConfig
 
 object DialPadPresets {
     val presets = listOf(
+        // Steel Pro (#10) — the default: compact squircle keys, 6dp gaps.
+        // KeypadScreen uses (spacingDp / 2) as the grid gap, so 12 -> 6dp.
+        DialPadConfig(
+            preset = "Steel Pro",
+            buttonSizeDp = 58,
+            spacingDp = 12,
+            cornerRadiusDp = 18,
+            numberFontSizeSp = 26,
+            letterFontSizeSp = 10,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Compact"
+        ),
         DialPadConfig(
             preset = "Voiphone Premium",
             buttonSizeDp = 72,

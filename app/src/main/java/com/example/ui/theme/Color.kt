@@ -4,9 +4,21 @@ import androidx.compose.ui.graphics.Color
 
 // Vivo Stock & VoIPhone Official Brand Colors
 val VivoGreen = Color(0xFF25D366)
-val VoiphoneGreen = Color(0xFF25D366)
+// Steel Pro green (#22C55E, from the picked preview design #10) — the
+// green brand/call elements use this exact value.
+val VoiphoneGreen = Color(0xFF22C55E)
 val VoiphoneGreenDark = Color(0xFF1EAE54)
 val VoiphoneGreenLight = Color(0xFF4ADE80)
+
+// Steel Pro (#10) tokens — exact values from the v11 preview design.
+val SteelBlue = Color(0xFF2563EB)
+val SteelBlueLight = Color(0xFF3B82F6) // == VoiphoneCallBlue; keep both names, one value
+val SteelBorder = Color(0xFFCBD5E1)
+val SteelCallGreen = Color(0xFF22C55E)
+val SteelGreenDark = Color(0xFF16A34A)
+val SteelGreenTint = Color(0xFFDCFCE7)
+val SteelTeal = Color(0xFF14B8A6)
+val SteelDockInactive = Color(0xFF6B7280)
 
 val VoiphoneCallRed = Color(0xFFEF4444)
 val VoiphoneCallBlue = Color(0xFF3B82F6)
@@ -19,8 +31,8 @@ val VoiphoneDarkTextPrimary = Color(0xFFFFFFFF)
 val VoiphoneDarkTextSecondary = Color(0xFF8E8E93)
 val VivoDivider = Color(0xFF242426)
 
-// Light Theme Colors
-val VoiphoneLightBg = Color(0xFFF8FAFC)
+// Light Theme Colors — Steel Pro background (#F1F5F9, from design #10)
+val VoiphoneLightBg = Color(0xFFF1F5F9)
 val VoiphoneLightSurface = Color(0xFFFFFFFF)
 val VoiphoneLightCard = Color(0xFFF1F5F9)
 val VoiphoneLightTextPrimary = Color(0xFF0F172A)

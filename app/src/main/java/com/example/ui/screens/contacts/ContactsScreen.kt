@@ -29,6 +29,8 @@ import com.example.data.entity.ContactEntity
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +74,7 @@ fun ContactsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showAddDialog = true },
-                containerColor = VoiphoneGreen,
+                containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("add_contact_fab")
             ) {
@@ -109,6 +111,12 @@ fun ContactsScreen(
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("contact_search_field")
@@ -128,13 +136,13 @@ fun ContactsScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(24.dp),
                             strokeWidth = 2.dp,
-                            color = VoiphoneGreen
+                            color = MaterialTheme.colorScheme.primary
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Default.Sync,
                             contentDescription = "Sync Phone Contacts",
-                            tint = VoiphoneGreen
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -145,7 +153,7 @@ fun ContactsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp),
-                    color = VoiphoneGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -168,7 +176,7 @@ fun ContactsScreen(
                         Icon(
                             imageVector = Icons.Default.ContactPhone,
                             contentDescription = null,
-                            tint = VoiphoneGreen,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(36.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -187,7 +195,7 @@ fun ContactsScreen(
                             onClick = {
                                 permissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -306,8 +314,9 @@ fun ContactItemCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, SteelBorder),
         modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }

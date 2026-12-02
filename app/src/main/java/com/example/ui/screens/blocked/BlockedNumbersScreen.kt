@@ -19,8 +19,9 @@ import androidx.compose.ui.unit.sp
 import com.example.data.entity.BlockedNumberEntity
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneCallRed
-import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import androidx.compose.foundation.BorderStroke
+import com.example.ui.theme.SteelBorder
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,7 +46,7 @@ fun BlockedNumbersScreen(
                 },
                 actions = {
                     IconButton(onClick = { showAddDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Block Rule", tint = VoiphoneGreen)
+                        Icon(Icons.Default.Add, contentDescription = "Add Block Rule", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             )
@@ -80,7 +81,7 @@ fun BlockedNumbersScreen(
                         )
                         Button(
                             onClick = { showAddDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
                             Text("Add Block Rule")
                         }
@@ -93,8 +94,10 @@ fun BlockedNumbersScreen(
                 ) {
                     items(blockedList, key = { it.id }) { item ->
                         Card(
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, SteelBorder),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(

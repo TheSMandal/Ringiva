@@ -34,6 +34,7 @@ import com.example.ui.components.DialPadView
 import com.example.ui.theme.VoiphoneCallRed
 import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.viewmodel.VoiphoneViewModel
+import com.example.ui.theme.SteelBlue
 
 @Composable
 fun ActiveCallScreen(
@@ -428,7 +429,7 @@ private fun InCallActionButton(
     icon: ImageVector,
     label: String,
     isActive: Boolean,
-    activeColor: Color = VoiphoneGreen,
+    activeColor: Color = SteelBlue,
     onClick: () -> Unit
 ) {
     val buttonBg = if (isActive) activeColor else Color.White.copy(alpha = 0.15f)
