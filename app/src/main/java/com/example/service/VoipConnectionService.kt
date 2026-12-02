@@ -144,7 +144,11 @@ class VoipConnectionService : ConnectionService() {
                     return@collect
                 }
                 sawSession = true
-                when (session.state) {
+                // session is non-null here in practice (null -> !ours ->
+                // return@collect above), but the compiler cannot prove it
+                // through the `ours` when-expression; ?. keeps a null
+                // session in the else branch (stay dialing).
+                when (session?.state) {
                     CallState.CONNECTED, CallState.ON_HOLD -> connection.setActive()
                     CallState.DISCONNECTED -> {
                         connection.setDisconnected(DisconnectCause(DisconnectCause.REMOTE))
