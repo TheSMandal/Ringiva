@@ -73,6 +73,140 @@ class SipCallDelegate(
         mainHandler.removeCallbacks(audioWatchdog)
     }
 
+    // ---- Real call stats (M1): poll PJSIP RTCP counters, never hardcode ----
+    private var statsPollActive = false
+    private var lastTxBytes: Long = -1L
+    private var lastPollMs: Long = 0L
+
+    private val statsPollRunnable = object : Runnable {
+        override fun run() {
+            if (!statsPollActive) return
+            // Reads must happen on a PJSIP-registered thread.
+            SipEngine.runOnPjsipThread { pollCallStatsOnce() }
+            mainHandler.postDelayed(this, 1500L)
+        }
+    }
+
+    private fun startStatsPoll() {
+        if (statsPollActive) return
+        statsPollActive = true
+        lastTxBytes = -1L
+        lastPollMs = 0L
+        mainHandler.post(statsPollRunnable)
+    }
+
+    private fun stopStatsPoll() {
+        if (!statsPollActive) return
+        statsPollActive = false
+        mainHandler.removeCallbacks(statsPollRunnable)
+    }
+
+    /**
+     * One poll of the live audio stream: negotiated codec from StreamInfo,
+     * loss/jitter/RTT from RTCP stats, bitrate from the TX byte counter delta,
+     * encryption from the negotiated transport proto (RTP/SAVP = SRTP).
+     * Runs on the PJSIP thread. Until the first real sample arrives the
+     * session keeps its "no sample yet" values (codec "—" is only replaced
+     * once StreamInfo reports one; the numeric -1 sentinels are replaced
+     * only by a measured value).
+     */
+    private fun pollCallStatsOnce() {
+        if (!statsPollActive) return
+        SipEngine.registerCurrentThreadEx()
+        try {
+            val ci = try { info } catch (_: Throwable) { return } ?: return
+            var audioIdx: Long = -1L
+            for (i in 0 until ci.media.size.toInt()) {
+                val mi = ci.media.get(i)
+                if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
+                    mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE
+                ) {
+                    audioIdx = mi.index
+                    break
+                }
+            }
+            if (audioIdx < 0L) return
+            val sinfo = try { getStreamInfo(audioIdx) } catch (_: Throwable) { null }
+            val sstat = try { getStreamStat(audioIdx) } catch (_: Throwable) { null }
+            if (sinfo == null && sstat == null) return
+
+            val codecName = sinfo?.codecName?.takeIf { it.isNotBlank() }
+            if (codecName != null) detectedCodec = codecName
+            val clockRate = sinfo?.codecClockRate ?: 0L
+            val encrypted: Boolean? = sinfo?.proto?.swigValue()?.let { proto ->
+                when (proto) {
+                    pjmedia_tp_proto.PJMEDIA_TP_PROTO_RTP_SAVP.swigValue() -> true
+                    pjmedia_tp_proto.PJMEDIA_TP_PROTO_RTP_AVP.swigValue() -> false
+                    else -> null
+                }
+            }
+
+            val rtcp = sstat?.rtcp
+            val rx = rtcp?.rxStat
+            val tx = rtcp?.txStat
+            val now = System.currentTimeMillis()
+
+            var lossPct: Float? = null
+            if (rx != null) {
+                val total = rx.pkt + rx.loss
+                if (total > 0L) lossPct = rx.loss.toFloat() / total.toFloat() * 100f
+            }
+            var jitterMs: Float? = null
+            val jitterStat = rx?.jitterUsec
+            if (jitterStat != null && jitterStat.n > 0) jitterMs = jitterStat.mean / 1000f
+            var rttMs: Long? = null
+            val rttStat = rtcp?.rttUsec
+            if (rttStat != null && rttStat.n > 0 && rttStat.mean > 0) rttMs = (rttStat.mean / 1000).toLong()
+
+            var bitrate: String? = null
+            if (tx != null) {
+                if (lastTxBytes >= 0L && lastPollMs > 0L) {
+                    val dtSec = (now - lastPollMs) / 1000.0
+                    val dBytes = tx.bytes - lastTxBytes
+                    if (dtSec > 0.0 && dBytes >= 0L) {
+                        val kbps = (dBytes * 8.0 / dtSec / 1000.0).toInt()
+                        if (kbps > 0) bitrate = "$kbps kbps"
+                    }
+                }
+                lastTxBytes = tx.bytes
+            }
+            lastPollMs = now
+
+            val codecLabel = codecName?.let {
+                if (clockRate > 0L) "$it (${clockRate / 1000} kHz)" else it
+            }
+            val hasSample = lossPct != null || jitterMs != null || rttMs != null
+            val rating = if (!hasSample) {
+                CallQualityRating.UNAVAILABLE
+            } else {
+                when {
+                    (lossPct ?: 0f) < 1f && (jitterMs ?: 0f) < 30f && (rttMs ?: 0L) < 150L -> CallQualityRating.EXCELLENT
+                    (lossPct ?: 0f) < 3f && (jitterMs ?: 0f) < 50f && (rttMs ?: 0L) < 300L -> CallQualityRating.GOOD
+                    (lossPct ?: 0f) < 5f && (jitterMs ?: 0f) < 100f -> CallQualityRating.FAIR
+                    else -> CallQualityRating.POOR
+                }
+            }
+
+            SipEngine.updateActiveCallSession { cur ->
+                var s = cur.stats
+                if (codecLabel != null) s = s.copy(codec = codecLabel)
+                if (bitrate != null) s = s.copy(bitrate = bitrate)
+                if (lossPct != null) s = s.copy(packetLossPct = lossPct)
+                if (jitterMs != null) s = s.copy(jitterMs = jitterMs)
+                if (rttMs != null) s = s.copy(rttMs = rttMs)
+                s = when (encrypted) {
+                    true -> s.copy(isEncrypted = true, encryptionType = "SRTP (AES-128)")
+                    false -> s.copy(isEncrypted = false)
+                    null -> s.copy(isEncrypted = false, encryptionType = "Unknown")
+                }
+                s = s.copy(rating = rating, rtpStatus = "Active (Bidirectional RTP)")
+                cur.copy(stats = s)
+            }
+        } catch (e: Throwable) {
+            log("pollCallStatsOnce failed: ${e.message}", true)
+        }
+    }
+
     override fun onCallState(prm: OnCallStateParam) {
         SipEngine.registerCurrentThreadEx()
         val callIdEffective = effectiveCallId
@@ -111,20 +245,23 @@ class SipCallDelegate(
             }
             pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED -> {
                 startAudioWatchdog()
+                startStatsPoll()
                 val now = System.currentTimeMillis()
                 SipEngine.updateActiveCallSession {
                     it.copy(
                         state = CallState.CONNECTED,
                         connectTimeMs = if (it.connectTimeMs > 0L) it.connectTimeMs else now,
+                        // Rating stays as-is (UNAVAILABLE) until the first
+                        // real RTCP sample arrives — never EXCELLENT by fiat.
                         stats = it.stats.copy(
-                            rtpStatus = "200 OK (RTP Streaming)",
-                            rating = CallQualityRating.EXCELLENT
+                            rtpStatus = "200 OK (RTP Streaming)"
                         )
                     )
                 }
             }
             pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED -> {
                 stopAudioWatchdog()
+                stopStatsPoll()
                 val reasonMsg = CallHangupResolver.resolveDisconnectReason(statusCode, statusText)
                 SipEngine.updateActiveCallSession {
                     it.copy(
@@ -185,15 +322,48 @@ class SipCallDelegate(
                     }
                 }
 
-                // Update stats
+                // Update stats: encryption comes from the negotiated media
+                // transport proto (RTP/SAVP = SRTP), NOT from remOfferer
+                // (which only says who sent the SDP offer). Null means the
+                // proto could not be determined — reported as "Unknown".
+                var encrypted: Boolean? = null
+                for (i in 0 until ci.media.size.toInt()) {
+                    val mi = ci.media.get(i)
+                    if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
+                        mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE
+                    ) {
+                        val si = try { getStreamInfo(mi.index) } catch (_: Throwable) { null }
+                        encrypted = si?.proto?.swigValue()?.let { proto ->
+                            when (proto) {
+                                pjmedia_tp_proto.PJMEDIA_TP_PROTO_RTP_SAVP.swigValue() -> true
+                                pjmedia_tp_proto.PJMEDIA_TP_PROTO_RTP_AVP.swigValue() -> false
+                                else -> null
+                            }
+                        }
+                        if (encrypted != null) break
+                    }
+                }
                 SipEngine.updateActiveCallSession {
                     it.copy(
-                        stats = it.stats.copy(
-                            rtpStatus = "Active (Bidirectional RTP)",
-                            isEncrypted = ci.remOfferer ?: false
-                        )
+                        stats = when (encrypted) {
+                            true -> it.stats.copy(
+                                rtpStatus = "Active (Bidirectional RTP)",
+                                isEncrypted = true,
+                                encryptionType = "SRTP (AES-128)"
+                            )
+                            false -> it.stats.copy(
+                                rtpStatus = "Active (Bidirectional RTP)",
+                                isEncrypted = false
+                            )
+                            null -> it.stats.copy(
+                                rtpStatus = "Active (Bidirectional RTP)",
+                                isEncrypted = false,
+                                encryptionType = "Unknown"
+                            )
+                        }
                     )
                 }
+                startStatsPoll()
 
             } catch (e: Throwable) {
                 log("onCallMediaState failed for call $callIdEffective: ${e.message}", true)
