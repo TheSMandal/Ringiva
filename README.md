@@ -101,16 +101,26 @@ registration, calling, audio and call history on your phone.
 
 ### What you need
 - An Android phone or tablet running **Android 7.0 (API 24) or newer**.
-- About **30 MB** of free space (the APK is ~26 MB — one file works on all phones).
+- About **30 MB** of free space (each APK is ~25 MB).
 - Permission to install apps from outside the Play Store (your browser will ask once).
 
 ### Step 1 — Download the APK
 1. Open the [**Releases page**](https://github.com/TheSMandal/VoiPhone/releases).
-2. Open the latest release (for example `v1.1`).
-3. Download `Voiphone.apk`.
+2. Open the latest release (for example `v1.1.1`).
+3. Download the APK for your phone's CPU (most modern phones are
+   **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
+   phones/tablets use **x86_64** or **x86**; **universal** contains all
+   four and works everywhere but is the largest file):
+   - `VoiPhone-1.1.1-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `VoiPhone-1.1.1-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `VoiPhone-1.1.1-x86_64.apk` — 64-bit Intel phones/tablets
+   - `VoiPhone-1.1.1-x86.apk` — 32-bit Intel phones/tablets
+   - `VoiPhone-1.1.1-universal.apk` — all CPUs in one file
 
-> The same APK is also checked into the repository root as `Voiphone.apk`,
-> if you want it straight from the source tree.
+> If you installed the earlier **v1.1** release, **uninstall it first**:
+> v1.1 was signed with a debug certificate and v1.1.1 uses the real
+> release certificate, so Android will refuse to install over it
+> ("App not installed"). Uninstall, then install the new APK.
 
 ### Step 2 — Install it
 1. Open the downloaded APK file.
