@@ -329,26 +329,13 @@ fun KeypadScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 6.dp)
                         ) {
-                            val matched = matchingContacts.firstOrNull()
-                            if (matched != null) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(bottom = 2.dp)
-                                ) {
-                                    Text(
-                                        text = matched.name,
-                                        color = VivoGreenText,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "• Matched Contact",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            } else {
+                            // The single-match suggestion line above the
+                            // typed number is gone by request — only
+                            // "Save as Contact" remains, shown when no
+                            // contact matches. The live-search match list
+                            // and the Call pill's matched name are
+                            // separate and stay untouched.
+                            if (matchingContacts.firstOrNull() == null) {
                                 TextButton(
                                     onClick = {
                                         contactToSaveFromKeypad = ContactEntity(

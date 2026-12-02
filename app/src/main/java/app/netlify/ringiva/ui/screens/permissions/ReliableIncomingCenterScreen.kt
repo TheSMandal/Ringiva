@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.telecom.TelecomManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -170,6 +172,35 @@ fun ReliableIncomingCenterScreen(
             "Android System: Ensure background execution and foreground service permissions remain unrestricted."
     }
 
+    // Telecom Phone Account needs READ_PHONE_NUMBERS before
+    // TelecomManager.getPhoneAccount() will answer: without it the
+    // check throws SecurityException ("Neither user ... has
+    // android.permission.READ_PHONE_NUMBERS") and re-registering
+    // can never be seen to succeed — which is why the old Fix
+    // (retry the same call) failed forever. The Fix button
+    // therefore asks for the permission first, through this
+    // launcher (same Compose pattern as MainActivity's
+    // RequestMultiplePermissions). telecomPermissionDenied tracks
+    // that we already asked once: after a denial the system
+    // prompt will not reappear, so the next Fix tap opens the
+    // app's Settings page where the Phone permission can be
+    // switched on by hand.
+    var telecomPermissionDenied by remember { mutableStateOf(false) }
+    val telecomPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            telecomPermissionDenied = false
+            val ok = TelecomManagerHelper.registerPhoneAccount(context)
+            telecomFixResult = if (ok) null else "Registration failed — tap Fix to try again"
+        } else {
+            telecomPermissionDenied = true
+            telecomFixResult =
+                "Phone permission denied — open Settings and allow the Phone permission for Ringiva"
+        }
+        refreshTick++
+    }
+
     val items = listOf(
         ReliableStatusItem(
             title = "Notification Permission",
@@ -277,7 +308,11 @@ fun ReliableIncomingCenterScreen(
                 is TelecomManagerHelper.PhoneAccountState.Disabled ->
                     "Calling account is registered but switched off — open system call settings and enable Ringiva"
                 is TelecomManagerHelper.PhoneAccountState.Failed ->
-                    "Registration failed: ${state.reason}"
+                    if (telecomPermissionDenied) {
+                        "Phone permission denied — open Settings and allow the Phone permission for Ringiva"
+                    } else {
+                        "Registration failed: ${state.reason}"
+                    }
                 else -> telecomFixResult
                     ?: "Calling account is not registered with the system"
             },
@@ -298,17 +333,37 @@ fun ReliableIncomingCenterScreen(
                             } catch (_: Exception) {}
                         }
                     }
-                    // Missing / failed: re-register, re-check the real
-                    // state, and refresh this screen so the row shows
-                    // Ready on success — or the real reason on failure.
+                    // Missing / failed: the registration check itself
+                    // needs READ_PHONE_NUMBERS — ask for it first.
+                    // Only once it is granted can
+                    // registerPhoneAccount() be seen to succeed.
+                    // Already denied once: the system prompt will not
+                    // reappear, so go straight to the app's Settings
+                    // page where the Phone permission can be switched
+                    // on by hand.
                     else -> {
-                        val ok = TelecomManagerHelper.registerPhoneAccount(context)
-                        telecomFixResult = if (ok) {
-                            null
+                        val hasPhoneNumbersPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.READ_PHONE_NUMBERS
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (hasPhoneNumbersPermission) {
+                            val ok = TelecomManagerHelper.registerPhoneAccount(context)
+                            telecomFixResult = if (ok) {
+                                null
+                            } else {
+                                "Registration failed — tap Fix to try again"
+                            }
+                            refreshTick++
+                        } else if (telecomPermissionDenied) {
+                            try {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {}
                         } else {
-                            "Registration failed — tap Fix to try again"
+                            telecomPermissionLauncher.launch(android.Manifest.permission.READ_PHONE_NUMBERS)
                         }
-                        refreshTick++
                     }
                 }
             }

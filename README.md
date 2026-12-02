@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.13-22c55e.svg" alt="Version 1.1.13" />
+  <img src="https://img.shields.io/badge/version-1.1.14-22c55e.svg" alt="Version 1.1.14" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.14](#whats-new-in-1114)
 - [What's new in 1.1.13](#whats-new-in-1113)
 - [What's new in 1.1.12](#whats-new-in-1112)
 - [What's new in 1.1.11](#whats-new-in-1111)
@@ -57,6 +58,24 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.14
+
+- **Telecom Phone Account now really fixes itself** — the Reliable
+  Incoming Calls screen used to show "Registration failed: Neither user
+  … has android.permission.READ_PHONE_NUMBERS" forever, because the
+  app never declared that permission and the Fix button just retried
+  the same failing call. The permission is now declared, and Fix asks
+  for it first: tap Fix, allow the Phone permission, and the row turns
+  Ready. If you deny it, the screen tells you to allow the Phone
+  permission in Settings, and the next Fix tap opens the app's
+  Settings page.
+- **The "Matched Contact" line above the typed number is gone** —
+  typing a number no longer shows the single matched contact name
+  above the big dialled digits. The typed number, the "Save as
+  Contact" button (when no contact matches) and the live-search match
+  list above the keypad are unchanged. Installs over v1.1.13 without
+  uninstall.
 
 ## What's new in 1.1.13
 
@@ -294,16 +313,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.13`).
+2. Open the latest release (for example `v1.1.14`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.13-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.13-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.13-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.13-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.13-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.14-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.14-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.14-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.14-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.14-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -422,7 +441,7 @@ excludes `*.jks` and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.13 (`versionCode` 15)
+- **Version:** 1.1.14 (`versionCode` 16)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

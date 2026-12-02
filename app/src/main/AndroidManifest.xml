@@ -16,6 +16,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <!-- Telecom Phone Account: TelecomManager.getPhoneAccount()
+         enforces READ_PHONE_NUMBERS — without this declaration the
+         check throws SecurityException and the account can never be
+         seen as registered, so the Reliable Incoming Calls Fix can
+         never succeed. Runtime (dangerous, PHONE group) permission:
+         requested by the Fix button before re-registering. -->
+    <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
