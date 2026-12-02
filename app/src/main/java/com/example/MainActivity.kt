@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -29,7 +30,6 @@ import com.example.ui.screens.blocked.BlockedNumbersScreen
 import com.example.ui.screens.call.ActiveCallScreen
 import com.example.ui.screens.call.IncomingCallScreen
 import com.example.ui.screens.contacts.ContactsScreen
-import com.example.ui.screens.customize.CallerIdCustomizerScreen
 import com.example.ui.screens.customize.DialPadCustomizerScreen
 import com.example.ui.screens.diagnostics.NetworkDiagnosticsScreen
 import com.example.ui.screens.diagnostics.SipDiagnosticsScreen
@@ -51,9 +51,41 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: VoiphoneViewModel by viewModels()
 
+    // M8: pending sip: target from an external intent (ACTION_DIAL /
+    // ACTION_VIEW). Held as state so onNewIntent (singleTask) can prefill
+    // the keypad without changing the screen or adding any UI.
+    private var pendingSipTarget by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractSipTarget(intent)?.let { pendingSipTarget = it }
+    }
+
+    /**
+     * M8: extracts the destination from a sip:/sips: intent. Returns the
+     * address without the scheme, e.g. "alice@example.com" or
+     * "+919775663225@10.22.254.2", so the existing keypad/call flow dials
+     * exactly that destination. Null when the intent carries no sip: data.
+     */
+    private fun extractSipTarget(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "sip" && scheme != "sips") return null
+        val target = uri.schemeSpecificPart
+            ?.substringBefore(";")
+            ?.substringBefore("?")
+            ?.trim()
+            .orEmpty()
+        return target.ifBlank { null }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // M8: a sip: link that launched the app prefills the keypad.
+        pendingSipTarget = extractSipTarget(intent)
 
         val permissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
@@ -80,6 +112,18 @@ class MainActivity : ComponentActivity() {
 
             var currentScreen by remember { mutableStateOf<NavScreen>(NavScreen.Dial) }
             var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }
+
+            // M8: sip: link handling — prefill the keypad with the existing
+            // keypad state and show the Dial tab. No auto-dial and no new
+            // UI: the user taps Call as usual.
+            val sipTarget = pendingSipTarget
+            LaunchedEffect(sipTarget) {
+                if (sipTarget != null) {
+                    viewModel.setEnteredNumber(sipTarget)
+                    currentScreen = NavScreen.Dial
+                    pendingSipTarget = null
+                }
+            }
 
             // Back stack management
             val isMainTab = currentScreen in listOf(
@@ -209,6 +253,16 @@ class MainActivity : ComponentActivity() {
                                         onBack = { currentScreen = NavScreen.Settings }
                                     )
                                     is NavScreen.ReliableIncomingCenter -> ReliableIncomingCenterScreen(
+                                        viewModel = viewModel,
+                                        onBack = { currentScreen = NavScreen.Dial }
+                                    )
+                                    // m2: these routes previously fell into
+                                    // else -> KeypadScreen. They are the
+                                    // Reliable Incoming Center's territory
+                                    // (permissions + battery/background), so
+                                    // route them there — logic-only routing,
+                                    // no new UI.
+                                    is NavScreen.PermissionsCenter, is NavScreen.BatteryBackgroundCenter -> ReliableIncomingCenterScreen(
                                         viewModel = viewModel,
                                         onBack = { currentScreen = NavScreen.Dial }
                                     )
