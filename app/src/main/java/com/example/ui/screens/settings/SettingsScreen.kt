@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +55,7 @@ fun SettingsScreen(
     onNavigateToBlocked: () -> Unit,
     onNavigateToDnd: () -> Unit,
     onNavigateToAudioQuality: () -> Unit,
+    onNavigateToRingtone: () -> Unit,
     onNavigateToCodecs: () -> Unit,
     onNavigateToCountryDialing: () -> Unit,
     onNavigateToAbout: () -> Unit,
@@ -62,11 +64,14 @@ fun SettingsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isAdvancedExpanded by remember { mutableStateOf(false) }
     val themeConfig by viewModel.themeConfig.collectAsState()
+    // Current ringtone, shown in the Ringtone row's subtitle.
+    val ringtoneConfig by viewModel.preferences.ringtoneConfig.collectAsState()
+    val settingsContext = LocalContext.current
 
     // 1. Essential User-Friendly Categories
     // FIX 4 (main list): every row's 40dp circle carries a REAL
     // matching icon — never an empty circle or a lone dot.
-    val standardCategories = remember {
+    val standardCategories = remember(ringtoneConfig) {
         listOf(
             SettingsCategory(
                 header = "SIP ACCOUNT & REGISTRATION",
@@ -89,6 +94,13 @@ fun SettingsScreen(
                         icon = Icons.Default.GraphicEq,
                         keywords = listOf("echo", "noise", "gain", "audio", "quality", "aec", "agc", "suppression", "bluetooth"),
                         action = onNavigateToAudioQuality
+                    ),
+                    SettingsItem(
+                        title = "Ringtone",
+                        subtitle = "Incoming call sound: ${com.example.audio.ringtoneDisplayName(settingsContext, ringtoneConfig)} (${com.example.audio.ringtoneSourceLabel(ringtoneConfig.source)})",
+                        icon = Icons.Default.MusicNote,
+                        keywords = listOf("ringtone", "sound", "call sound", "incoming", "tone", "custom", "music", "melody"),
+                        action = onNavigateToRingtone
                     ),
                     SettingsItem(
                         title = "Call Recordings",

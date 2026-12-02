@@ -20,7 +20,11 @@ class RingtonePlayer(private val context: Context) {
         context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
     }
 
-    fun startRinging(customUriStr: String? = null, vibratePattern: String = "Medium") {
+    fun startRinging(
+        customUriStr: String? = null,
+        vibratePattern: String = "Medium",
+        withVibration: Boolean = true
+    ) {
         stopRinging()
         try {
             val uri = if (!customUriStr.isNullOrBlank()) {
@@ -39,6 +43,13 @@ class RingtonePlayer(private val context: Context) {
             ringtone?.play()
         } catch (_: Exception) {}
 
+        if (withVibration) startVibration(vibratePattern)
+    }
+
+    /** Vibration only, no sound — used when the user picked Silent, and
+     *  never plays a ringtone by accident. */
+    fun startVibrationOnly(vibratePattern: String = "Medium") {
+        stopRinging()
         startVibration(vibratePattern)
     }
 

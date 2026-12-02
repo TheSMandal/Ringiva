@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.8-22c55e.svg" alt="Version 1.1.8" />
+  <img src="https://img.shields.io/badge/version-1.1.9-22c55e.svg" alt="Version 1.1.9" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.9](#whats-new-in-119)
 - [What's new in 1.1.8](#whats-new-in-118)
 - [Features](#features)
 - [Installation](#installation)
@@ -54,6 +55,14 @@ registration, calling, audio and call history on your phone.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
 
+## What's new in 1.1.9
+
+- **Ringtone** — choose the sound for incoming calls in Settings → Ringtone:
+  four tones built into the app, any sound from your phone's own ringtone
+  list (system picker), or your own audio file as a custom ringtone — plus
+  the phone's default ringtone and Silent. The chosen sound really plays
+  when a call comes in.
+
 ## What's new in 1.1.8
 
 - **Call Screen Studio** — 20 call-screen designs from the world's biggest phone
@@ -70,7 +79,7 @@ registration, calling, audio and call history on your phone.
 
 | Area | What you get |
 |---|---|
-| Calling | SIP registration, direct dialling, full-screen incoming calls, 6 in-call buttons, call recording, call history |
+| Calling | SIP registration, direct dialling, full-screen incoming calls, 6 in-call buttons, call recording, call history, incoming-call ringtone (built-in, phone or custom) |
 | Dialler | Recents above a stable keypad, customizable dial pad, copy & paste, favourites & speed dial |
 | Call Screen Studio | 20 brand designs, background / accent / avatar / name-size customisation |
 | Accounts & network | Multiple SIP accounts, STUN / TURN / ICE, Opus & G.711 codecs, echo cancellation |
@@ -87,6 +96,10 @@ registration, calling, audio and call history on your phone.
   or VoiPhone is not open, with accept, decline and silence.
 - **In-call controls** — exactly six working buttons: Mute, Keypad, Speaker, Hold,
   Record and Contacts.
+- **Incoming call ringtone** — pick the sound in Settings → Ringtone: four
+  built-in tones, your phone's own sounds (system picker), or your own
+  audio file as a custom ringtone; the phone's default ringtone and
+  Silent are also available.
 - **One Speaker button** — tap to cycle Earpiece → Loudspeaker → Bluetooth.
   Bluetooth appears in the cycle only while a Bluetooth audio device is actually
   connected; long-press opens the audio-output chooser.
@@ -154,16 +167,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/VoiPhone/releases).
-2. Open the latest release (for example `v1.1.8`).
+2. Open the latest release (for example `v1.1.9`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `VoiPhone-1.1.8-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `VoiPhone-1.1.8-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `VoiPhone-1.1.8-x86_64.apk` — 64-bit Intel phones/tablets
-   - `VoiPhone-1.1.8-x86.apk` — 32-bit Intel phones/tablets
-   - `VoiPhone-1.1.8-universal.apk` — all CPUs in one file
+   - `VoiPhone-1.1.9-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `VoiPhone-1.1.9-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `VoiPhone-1.1.9-x86_64.apk` — 64-bit Intel phones/tablets
+   - `VoiPhone-1.1.9-x86.apk` — 32-bit Intel phones/tablets
+   - `VoiPhone-1.1.9-universal.apk` — all CPUs in one file
 
 > If you installed the earlier **v1.1** release, **uninstall it first**:
 > v1.1 was signed with a debug certificate and later versions use the real
@@ -227,7 +240,14 @@ Open **Settings → Call Screen Studio**, tap any of the 20 designs to
 select it, and customise the background, accent colour, avatar style and
 caller-name size if you like. Every call from now on uses your design.
 
-### 5. Make your first call
+### 5. Pick your ringtone
+
+Open **Settings → Ringtone** and choose the sound for incoming calls: one
+of the four built-in tones, a sound from your phone's own ringtone list,
+or your own audio file as a custom ringtone. Tap the play button to hear
+a sound before choosing it.
+
+### 6. Make your first call
 
 Dial a number you know, or a contact, and check that both sides can hear
 each other. During the call, try the six buttons — Mute, Keypad, Speaker,
@@ -265,7 +285,7 @@ excludes `*.jks` and `local.properties`.
 **App details**
 
 - **Package:** `com.aistudio.voiphone.kxmpzq`
-- **Version:** 1.1.8 (`versionCode` 10)
+- **Version:** 1.1.9 (`versionCode` 11)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

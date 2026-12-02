@@ -575,6 +575,13 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
         audioProcessing.refreshStatuses()
     }
 
+    // Incoming call ringtone — persisted; the incoming-call path
+    // (VoipCallService) reads it on every incoming call and plays the
+    // resolved sound, so a change here takes effect on the next call.
+    fun updateRingtoneConfig(config: com.example.data.preferences.RingtoneConfig) {
+        preferences.updateRingtoneConfig(config)
+    }
+
     // Diagnostics Helpers
     suspend fun runStunTest(server: String): StunResult {
         val parts = server.split(":")

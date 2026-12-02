@@ -192,12 +192,34 @@ class VoipCallService : Service() {
         }
     }
 
+    /**
+     * Play the sound the user picked in Settings → Ringtone (built-in,
+     * phone default, custom file, or silent). The choice is resolved by
+     * [com.example.audio.resolveRingtoneUri]: Silent means no sound
+     * (vibration only); a missing custom file or an unusable phone URI
+     * falls back to the phone's default ringtone, so a call is never
+     * left silent by a stale choice. Any failure at all also falls back
+     * to the plain default ring.
+     */
+    private fun ringIncomingCallSound() {
+        try {
+            val prefs = com.example.data.preferences.VoiphonePreferences(applicationContext)
+            val uri = com.example.audio.resolveRingtoneUri(
+                applicationContext, prefs.ringtoneConfig.value
+            )
+            if (uri != null) ringtonePlayer.startRinging(uri.toString())
+            else ringtonePlayer.startVibrationOnly()
+        } catch (_: Exception) {
+            ringtonePlayer.startRinging()
+        }
+    }
+
     private fun observeCallStates() {
         serviceScope.launch {
             sipEngine.incomingCall.collectLatest { incoming ->
                 if (incoming != null) {
                     hasCallStarted = true
-                    ringtonePlayer.startRinging()
+                    ringIncomingCallSound()
                     val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
                     safeStartForeground(notif, true)
                     launchFullScreenIncomingCall(incoming.callId)

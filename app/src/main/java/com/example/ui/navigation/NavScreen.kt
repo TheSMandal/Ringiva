@@ -25,6 +25,7 @@ sealed class NavScreen(val route: String) {
     object BlockedNumbers : NavScreen("blocked_numbers")
     object DndSettings : NavScreen("dnd_settings")
     object AudioQualitySettings : NavScreen("audio_quality_settings")
+    object RingtoneSettings : NavScreen("ringtone_settings")
     object CodecsSettings : NavScreen("codecs_settings")
     object CountryDialingSettings : NavScreen("country_dialing_settings")
     object About : NavScreen("about")

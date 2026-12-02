@@ -69,6 +69,19 @@ data class ThemeConfig(
     val dialPadColorHex: String = "#5CB82A"
 )
 
+@Immutable
+data class RingtoneConfig(
+    // default = the phone's default ringtone; builtin = one of the tones
+    // bundled in the app; phone = a sound picked from the phone's own
+    // ringtone list (system picker); custom = an audio file the user
+    // picked, copied into the app's storage; silent = no sound.
+    val source: String = "default",
+    val builtinId: String = "chime",
+    val phoneUri: String? = null,
+    val customName: String? = null,
+    val customPath: String? = null // filesDir/ringtones/... (see copyCustomRingtone)
+)
+
 class VoiphonePreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("voiphone_prefs", Context.MODE_PRIVATE)
@@ -129,6 +142,41 @@ class VoiphonePreferences(context: Context) {
 
     private fun loadEchoCancellationEnabled(): Boolean =
         prefs.getBoolean("audio_ec_enabled", true)
+
+    // Incoming call ringtone (v1.1.9, Settings → Ringtone). The choice
+    // genuinely reaches the incoming-call path — VoipCallService reads it
+    // and passes the resolved URI to RingtonePlayer.startRinging; Silent
+    // means no sound at all. A missing custom file or a bad phone URI
+    // falls back to the phone's default ringtone (see resolveRingtoneUri).
+    private val _ringtoneConfig = MutableStateFlow(loadRingtoneConfig())
+    val ringtoneConfig: StateFlow<RingtoneConfig> = _ringtoneConfig.asStateFlow()
+
+    fun updateRingtoneConfig(config: RingtoneConfig) {
+        _ringtoneConfig.value = config
+        prefs.edit().apply {
+            putString("ring_source", config.source)
+            putString("ring_builtin", config.builtinId)
+            if (config.phoneUri == null) remove("ring_phone_uri")
+            else putString("ring_phone_uri", config.phoneUri)
+            if (config.customName == null) remove("ring_custom_name")
+            else putString("ring_custom_name", config.customName)
+            if (config.customPath == null) remove("ring_custom_path")
+            else putString("ring_custom_path", config.customPath)
+            apply()
+        }
+    }
+
+    private fun loadRingtoneConfig(): RingtoneConfig {
+        val rawSource = prefs.getString("ring_source", "default") ?: "default"
+        val source = if (rawSource in setOf("default", "builtin", "phone", "custom", "silent")) rawSource else "default"
+        return RingtoneConfig(
+            source = source,
+            builtinId = prefs.getString("ring_builtin", "chime") ?: "chime",
+            phoneUri = prefs.getString("ring_phone_uri", null),
+            customName = prefs.getString("ring_custom_name", null),
+            customPath = prefs.getString("ring_custom_path", null)
+        )
+    }
 
     // Dialpad
     fun updateDialPadConfig(config: DialPadConfig) {

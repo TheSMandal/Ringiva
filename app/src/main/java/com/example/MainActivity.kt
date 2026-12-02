@@ -50,6 +50,7 @@ import com.example.ui.screens.recordings.RecordingsScreen
 import com.example.ui.screens.settings.AudioQualityScreen
 import com.example.ui.screens.settings.CodecsSettingsScreen
 import com.example.ui.screens.settings.CountryDialingSettingsScreen
+import com.example.ui.screens.settings.RingtoneSettingsScreen
 import com.example.ui.screens.settings.SettingsScreen
 import com.example.ui.theme.VivoCallGreen
 import com.example.ui.theme.VivoNavInactiveDark
@@ -329,6 +330,7 @@ class MainActivity : ComponentActivity() {
                                         onNavigateToBlocked = { currentScreen = NavScreen.BlockedNumbers },
                                         onNavigateToDnd = { currentScreen = NavScreen.DndSettings },
                                         onNavigateToAudioQuality = { currentScreen = NavScreen.AudioQualitySettings },
+                                        onNavigateToRingtone = { currentScreen = NavScreen.RingtoneSettings },
                                         onNavigateToCodecs = { currentScreen = NavScreen.CodecsSettings },
                                         onNavigateToCountryDialing = { currentScreen = NavScreen.CountryDialingSettings },
                                         onNavigateToAbout = { currentScreen = NavScreen.About }
@@ -395,6 +397,10 @@ class MainActivity : ComponentActivity() {
                                         onBack = { currentScreen = NavScreen.Settings }
                                     )
                                     is NavScreen.AudioQualitySettings -> AudioQualityScreen(
+                                        viewModel = viewModel,
+                                        onBack = { currentScreen = NavScreen.Settings }
+                                    )
+                                    is NavScreen.RingtoneSettings -> RingtoneSettingsScreen(
                                         viewModel = viewModel,
                                         onBack = { currentScreen = NavScreen.Settings }
                                     )
