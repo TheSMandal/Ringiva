@@ -175,7 +175,7 @@ fun SipDiagnosticsScreen(
                                 steps = steps.toMutableList().also {
                                     it[4] = it[4].copy(
                                         status = "Success",
-                                        details = "Acoustic Echo Canceler: ${aec?.statusText ?: "Active"} • Android Audio Focus Ready"
+                                        details = "Acoustic Echo Canceler: ${aec?.statusText ?: "Unknown"} • Android Audio Focus Ready"
                                     )
                                 }
 

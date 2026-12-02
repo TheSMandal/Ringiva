@@ -315,8 +315,13 @@ class SipCallDelegate(
                         // 2. Remote call -> speaker/earpiece playback
                         callAudio.startTransmit(adm.playbackDevMedia)
 
-                        // Apply software/hardware gain
+                        // Apply software/hardware gain: TX = mic -> remote
+                        // (what the other side hears); RX = remote -> us
+                        // (listening volume, DialDuo parity: 4.2f -> 1.4x).
                         callAudio.adjustTxLevel(SipAudioController.MIC_GAIN_REAL)
+                        callAudio.adjustRxLevel(
+                            SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                        )
 
                         // If the user already tapped Record, feed the
                         // live audio into the recorder now that the
@@ -333,6 +338,20 @@ class SipCallDelegate(
                         log("Audio media connected bidirectional for call $callIdEffective", false)
                     }
                 }
+
+                // Echo cancellation: pjsua only honours EC when the sound
+                // device opens, and init-time medConfig was observed not to
+                // stick (DialDuo's logcat). Re-apply the user's AEC
+                // preference now that the device is open. applyEchoCancellation
+                // is a no-op when the desired tail is already applied, and
+                // SipEngine resets that state on disconnect, so this runs
+                // once per call. Without it the remote party hears their own
+                // voice repeated back (echo), worst on loudspeaker.
+                SipEngine.applyEchoCancellation()
+
+                // Media is ACTIVE again — flush any DTMF digits keyed
+                // while the path was down (e.g. during CALLING/EARLY).
+                SipAudioController.flushPendingDtmf()
 
                 // Update stats: encryption comes from the negotiated media
                 // transport proto (RTP/SAVP = SRTP), NOT from remOfferer

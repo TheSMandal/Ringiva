@@ -87,6 +87,45 @@ fun AudioQualityScreen(
                 }
             }
 
+            // Echo cancellation switch — a REAL toggle, not a display row.
+            // It persists the preference and applies it to the PJSIP engine
+            // via AudDevManager.setEcOptions (SipEngine.setEchoCancellation).
+            // Default ON. With it off, the remote party hears their own
+            // voice repeated back (acoustic echo, worst on loudspeaker).
+            // The feature card below now reports this real engine state.
+            val ecEnabled by viewModel.preferences.echoCancellationEnabled.collectAsState()
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SettingsIconCircle(icon = Icons.Default.Hearing)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Echo Cancellation",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = if (ecEnabled) "On — the other side will not hear their own voice back." else "Off — the other side may hear echo, especially on loudspeaker.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = ecEnabled,
+                        onCheckedChange = { viewModel.setEchoCancellation(it) }
+                    )
+                }
+            }
+
             // Audio features list
             features.forEach { feat ->
                 Card(

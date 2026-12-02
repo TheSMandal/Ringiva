@@ -32,7 +32,7 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
     private val db = VoiphoneDatabase.getInstance(application)
     val preferences = VoiphonePreferences(application)
     val sipEngine = SipEngine.getInstance(application)
-    val audioProcessing = AudioProcessingManager(application)
+    val audioProcessing = AudioProcessingManager(application, preferences)
     val audioRoute = AudioRouteManager(application)
     private val ringtonePlayer = RingtonePlayer(application)
 
@@ -563,6 +563,16 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
         _codecs.value = updated
         preferences.setDisabledCodecIds(updated.filter { !it.isEnabled }.map { it.id }.toSet())
         refreshCodecsFromEngine()
+    }
+
+    // Echo cancellation toggle — persisted, then applied to the engine via
+    // AudDevManager.setEcOptions (SipEngine.setEchoCancellation). Unlike the
+    // old screen, which only displayed a hardware-availability claim, this
+    // switch genuinely turns the engine's echo canceller on/off. Default ON.
+    fun setEchoCancellation(enabled: Boolean) {
+        preferences.setEchoCancellationEnabled(enabled)
+        com.example.sip.SipEngine.setEchoCancellation(enabled)
+        audioProcessing.refreshStatuses()
     }
 
     // Diagnostics Helpers

@@ -110,6 +110,26 @@ class VoiphonePreferences(context: Context) {
     private fun loadDisabledCodecIds(): Set<String> =
         prefs.getStringSet("codec_disabled_ids", emptySet())?.toSet() ?: emptySet()
 
+    // Echo cancellation (PJSIP software EC, Speex AEC). Default ON: with it
+    // off, the remote party hears their own voice repeated back (acoustic
+    // echo, worst on loudspeaker). The preference genuinely reaches the
+    // engine — SipEngine.setEchoCancellation applies it via
+    // AudDevManager.setEcOptions. There was no AEC toggle before this;
+    // the diagnostics screen claimed AEC was "Active" from hardware
+    // availability alone while the engine had EC disabled (ecTailLen = 0).
+    private val _echoCancellationEnabled = MutableStateFlow(loadEchoCancellationEnabled())
+    val echoCancellationEnabled: StateFlow<Boolean> = _echoCancellationEnabled.asStateFlow()
+
+    fun setEchoCancellationEnabled(enabled: Boolean) {
+        _echoCancellationEnabled.value = enabled
+        prefs.edit().putBoolean("audio_ec_enabled", enabled).apply()
+    }
+
+    fun isEchoCancellationEnabled(): Boolean = _echoCancellationEnabled.value
+
+    private fun loadEchoCancellationEnabled(): Boolean =
+        prefs.getBoolean("audio_ec_enabled", true)
+
     // Dialpad
     fun updateDialPadConfig(config: DialPadConfig) {
         _dialPadConfig.value = config

@@ -28,6 +28,7 @@ class NetworkMonitoringManager private constructor(private val context: Context)
     val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
 
     private var lastTransportType: Int? = null
+    private var lastIpAddress: String? = null
 
     companion object {
         private const val TAG = "VoiphoneNetworkMonitor"
@@ -59,6 +60,7 @@ class NetworkMonitoringManager private constructor(private val context: Context)
                         Log.d(TAG, "Network became available")
                         _isNetworkAvailable.value = true
                         updateStatus(network)
+                        checkIpChange(network)
                         handleNetworkRecovery()
                     }
 
@@ -81,10 +83,11 @@ class NetworkMonitoringManager private constructor(private val context: Context)
 
                         if (lastTransportType != null && lastTransportType != currentTransport && currentTransport != -1) {
                             Log.d(TAG, "Network interface transition detected: $lastTransportType -> $currentTransport")
-                            handleNetworkInterfaceSwitch(currentTransport)
+                            handleNetworkInterfaceSwitch(network, currentTransport)
                         }
                         lastTransportType = currentTransport
                         updateStatus(network)
+                        checkIpChange(network)
                     }
                 }
             )
@@ -105,11 +108,49 @@ class NetworkMonitoringManager private constructor(private val context: Context)
         _networkStatus.value = status
     }
 
-    private fun handleNetworkInterfaceSwitch(newTransport: Int) {
+    private fun handleNetworkInterfaceSwitch(network: Network, newTransport: Int) {
         monitorScope.launch {
-            // Re-establish SIP registration immediately on network switch (Wi-Fi <-> Cellular)
-            Log.i(TAG, "Triggering automatic SIP re-registration due to network switch")
-            SipEngine.getInstance(context).reRegisterAllAccounts()
+            // Full engine rebuild on network switch (Wi-Fi <-> Cellular):
+            // a bare re-REGISTER is not enough — the transports stay bound
+            // to the old interface/IP. SipEngine.reconnectOnNetworkChange
+            // removes the accounts, recreates the transports and re-adds
+            // the accounts (or, when a call is active, does the lighter
+            // re-register + media repair instead of tearing down accounts
+            // under a live call).
+            Log.i(TAG, "Triggering full SIP engine rebuild due to network switch")
+            SipEngine.getInstance(context).reconnectOnNetworkChange(network)
+        }
+    }
+
+    /**
+     * Detects a local IP address change on the active network (e.g. the
+     * Wi-Fi router gave a new address, or the interface switched). A new
+     * IP means the SIP contact is stale and an in-progress call's audio
+     * path may be broken — SipEngine.handleIpChange re-registers and
+     * re-establishes the media bridge for active calls.
+     */
+    private fun checkIpChange(network: Network) {
+        val current = currentIpAddress(network) ?: return
+        val last = lastIpAddress
+        lastIpAddress = current
+        if (last != null && last != current) {
+            Log.i(TAG, "Local IP changed: $last -> $current; re-establishing SIP + call audio")
+            monitorScope.launch {
+                SipEngine.getInstance(context).handleIpChange()
+            }
+        }
+    }
+
+    private fun currentIpAddress(network: Network): String? {
+        // getLinkProperties(Network) needs API 29+ (minSdk is 24).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val props = connectivityManager?.getLinkProperties(network) ?: return null
+            props.linkAddresses
+                .firstOrNull { it.address is java.net.Inet4Address }?.address?.hostAddress
+                ?: props.linkAddresses.firstOrNull()?.address?.hostAddress
+        } catch (_: Throwable) {
+            null
         }
     }
 
