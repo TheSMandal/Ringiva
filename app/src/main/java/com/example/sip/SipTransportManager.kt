@@ -22,10 +22,13 @@ class SipTransportManager {
             when {
                 tp.contains("TLS") -> {
                     if (tlsTransportId != -1) return
+                    // Certificate verification is unconditional: there is no
+                    // per-account "allow insecure TLS" opt-in in the account
+                    // model, so insecure TLS must never be the silent default.
                     val tlsTpCfg = TransportConfig().apply {
                         port = 0
-                        tlsConfig.verifyServer = false
-                        tlsConfig.verifyClient = false
+                        tlsConfig.verifyServer = true
+                        tlsConfig.verifyClient = true
                     }
                     tlsTransportId = ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tlsTpCfg)
                     hadTls = true
