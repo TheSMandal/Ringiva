@@ -33,7 +33,7 @@ private fun tracedIcon(
         viewportWidth = viewportWidth,
         viewportHeight = viewportHeight
     ).addPath(
-        pathData = PathParser().parsePathString(pathData).toPathNodes(),
+        pathData = PathParser().parsePathString(pathData).toNodes(),
         fill = SolidColor(Color.Black)
     ).build()
 }
@@ -79,7 +79,7 @@ val SocialFacebookIcon: ImageVector = ImageVector.Builder(
     viewportWidth = 24f,
     viewportHeight = 24f
 ).addPath(
-    pathData = PathParser().parsePathString("M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z").toPathNodes(),
+    pathData = PathParser().parsePathString("M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z").toNodes(),
     fill = SolidColor(Color(0xFF1877F2))
 ).build()
 
@@ -90,14 +90,14 @@ val SocialInstagramIcon: ImageVector = ImageVector.Builder(
     viewportWidth = 24f,
     viewportHeight = 24f
 ).addPath(
-    pathData = PathParser().parsePathString("M8 2.5h8a5.5 5.5 0 0 1 5.5 5.5v8a5.5 5.5 0 0 1-5.5 5.5H8A5.5 5.5 0 0 1 2.5 16V8A5.5 5.5 0 0 1 8 2.5Z M7.5 12a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0").toPathNodes(),
+    pathData = PathParser().parsePathString("M8 2.5h8a5.5 5.5 0 0 1 5.5 5.5v8a5.5 5.5 0 0 1-5.5 5.5H8A5.5 5.5 0 0 1 2.5 16V8A5.5 5.5 0 0 1 8 2.5Z M7.5 12a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0").toNodes(),
     fill = null,
     stroke = SolidColor(Color(0xFFE1306C)),
     strokeLineWidth = 2f,
     strokeLineCap = StrokeCap.Round,
     strokeLineJoin = StrokeJoin.Round
 ).addPath(
-    pathData = PathParser().parsePathString("M15.8 6.6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0").toPathNodes(),
+    pathData = PathParser().parsePathString("M15.8 6.6a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0").toNodes(),
     fill = SolidColor(Color(0xFFE1306C))
 ).build()
 
@@ -115,7 +115,7 @@ val SocialThreadsIcon: ImageVector = ImageVector.Builder(
     viewportWidth = 24f,
     viewportHeight = 24f
 ).addPath(
-    pathData = PathParser().parsePathString("M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0 M11 7.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7 M14.5 11v4.5c0 2.2-1.8 4-4 4").toPathNodes(),
+    pathData = PathParser().parsePathString("M4.5 11a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0 M11 7.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7 M14.5 11v4.5c0 2.2-1.8 4-4 4").toNodes(),
     fill = null,
     stroke = SolidColor(Color.Black),
     strokeLineWidth = 2f,
