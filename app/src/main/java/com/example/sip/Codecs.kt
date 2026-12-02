@@ -95,22 +95,20 @@ object CodecRegistry {
         )
     }
 
-    fun buildSdpMediaLines(codecs: List<SipCodec>, localIp: String, rtpPort: Int): String {
-        val enabled = codecs.filter { it.isEnabled }.sortedBy { it.priority }
-        val payloadNumbers = enabled.joinToString(" ") { it.rtpPayloadType.toString() }
+    /**
+     * Base codec id from a PJSIP engine codec id such as "PCMU/8000/1" or
+     * "opus/48000/2".
+     */
+    fun engineCodecBaseId(engineCodecId: String): String =
+        engineCodecId.substringBefore("/").trim().lowercase()
 
-        val sb = StringBuilder()
-        sb.append("v=0\r\n")
-        sb.append("o=voiphone ${System.currentTimeMillis()} 1 IN IP4 $localIp\r\n")
-        sb.append("s=Voiphone Call Session\r\n")
-        sb.append("c=IN IP4 $localIp\r\n")
-        sb.append("t=0 0\r\n")
-        sb.append("m=audio $rtpPort RTP/AVP $payloadNumbers\r\n")
-        for (c in enabled) {
-            sb.append("a=rtpmap:${c.rtpPayloadType} ${c.name.split(" ")[0]}/${c.clockRate}/${c.channels}\r\n")
-        }
-        sb.append("a=sendrecv\r\n")
-        sb.append("a=rtcp-mux\r\n")
-        return sb.toString()
+    /**
+     * Metadata for an engine-reported codec id, or null when this build has
+     * no metadata for it (the codec is then left at the engine default
+     * priority with no toggle, and the miss is logged by the caller).
+     */
+    fun metadataForEngineCodec(engineCodecId: String): SipCodec? {
+        val base = engineCodecBaseId(engineCodecId)
+        return getDefaultCodecs().firstOrNull { it.id == base }
     }
 }
