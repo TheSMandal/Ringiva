@@ -10,7 +10,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -327,16 +326,21 @@ fun KeypadScreen(
                             // Long-press the number for Copy / Paste.
                             // (The field only shows while a number is
                             // dialled; when it is empty the Paste chip
-                            // below covers it.)
+                            // below covers it.) Uses detectTapGestures
+                            // like the digit keys and the backspace —
+                            // combinedClickable is still experimental
+                            // in this Compose version and fails the
+                            // release build without an opt-in.
                             Box(
-                                modifier = Modifier.combinedClickable(
-                                    onClick = {},
-                                    onLongClick = {
-                                        clipboardNumber =
-                                            readClipboardNumber(clipboardManager)
-                                        showNumberMenu = true
-                                    }
-                                ),
+                                modifier = Modifier.pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            clipboardNumber =
+                                                readClipboardNumber(clipboardManager)
+                                            showNumberMenu = true
+                                        }
+                                    )
+                                },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
