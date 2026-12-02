@@ -4,9 +4,18 @@ import android.net.Uri
 import android.telecom.Connection
 import android.telecom.ConnectionRequest
 import android.telecom.ConnectionService
+import android.telecom.DisconnectCause
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
+import com.example.sip.CallState
 import com.example.sip.SipEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 class VoipConnectionService : ConnectionService() {
@@ -27,19 +36,131 @@ class VoipConnectionService : ConnectionService() {
         }
     }
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     override fun onCreateOutgoingConnection(
         connectionManagerPhoneAccount: PhoneAccountHandle?,
         request: ConnectionRequest?
     ): Connection {
         val number = request?.address?.schemeSpecificPart ?: ""
-        val callId = request?.extras?.getInt("com.example.EXTRA_CALL_ID", -1) ?: -1
+        val requestedCallId = request?.extras?.getInt("com.example.EXTRA_CALL_ID", -1) ?: -1
+        val engine = SipEngine.getInstance(applicationContext)
+
+        // M7: place the REAL SIP call first. A Connection must never
+        // report Active without a SIP call behind it.
+        val callStartedAt = System.currentTimeMillis()
+        val started = try {
+            engine.startOutgoingCall(number)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!started) {
+            // No account, no registration, or the INVITE failed:
+            // report the failure to the system dialer instead of a
+            // fake connected call. The reason is in
+            // SipEngine.lastCallError (surfaced as a toast by the
+            // in-app call flow).
+            val failed = VoipConnection(number, false, requestedCallId)
+            failed.setDisconnected(DisconnectCause(DisconnectCause.ERROR))
+            failed.destroy()
+            return failed
+        }
+
+        // Real INVITE sent: dialing until the engine reports CONNECTED.
+        val realCallId = resolveOutgoingCallId(engine, requestedCallId, callStartedAt)
+        val callId = if (realCallId >= 0) realCallId else requestedCallId
         val connection = VoipConnection(number, false, callId)
-        connection.setInitializing()
-        connection.setActive()
+        connection.setDialing()
         if (callId >= 0) {
             connections[callId] = connection
         }
+        trackOutgoingCallState(engine, connection, callId)
         return connection
+    }
+
+    /**
+     * M7: startOutgoingCall posts its session to the main thread, so it
+     * may not be visible yet. Poll briefly (<= 1 s) for the DIALING
+     * session this call just created; fall back to the id Telecom
+     * supplied. The start-time guard keeps a stale session from an
+     * earlier call from being mistaken for this one.
+     */
+    private fun resolveOutgoingCallId(
+        engine: SipEngine,
+        requestedCallId: Int,
+        callStartedAt: Long
+    ): Int {
+        val deadline = System.currentTimeMillis() + 1000L
+        while (System.currentTimeMillis() < deadline) {
+            val session = engine.activeCall.value
+            if (session != null && !session.isIncoming &&
+                session.state == CallState.DIALING &&
+                session.startTimeMs >= callStartedAt - 1000L
+            ) {
+                session.callId.toIntOrNull()?.let { return it }
+            }
+            try {
+                Thread.sleep(50L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        return requestedCallId
+    }
+
+    /**
+     * M7: drive the Telecom connection state from the real SIP call
+     * states — CONNECTED (or ON_HOLD) -> Active, DISCONNECTED or the
+     * session disappearing -> Disconnected. A local hangup goes through
+     * VoipConnection.onDisconnect() instead, so a disconnect observed
+     * here is an engine/remote-side end. The collector stops itself
+     * once the call is over.
+     */
+    private fun trackOutgoingCallState(
+        engine: SipEngine,
+        connection: VoipConnection,
+        callId: Int
+    ) {
+        serviceScope.launch {
+            var sawSession = false
+            var trackedId: Int? = if (callId >= 0) callId else null
+            engine.activeCall.collect { session ->
+                val ours = when {
+                    session == null -> false
+                    trackedId != null -> session.callId.toIntOrNull() == trackedId
+                    !session.isIncoming && session.state == CallState.DIALING -> {
+                        trackedId = session.callId.toIntOrNull()
+                        true
+                    }
+                    else -> false
+                }
+                if (!ours) {
+                    if (session == null && sawSession) {
+                        connection.setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
+                        connection.destroy()
+                        connections.remove(callId)
+                        throw CancellationException("Outgoing call session ended")
+                    }
+                    return@collect
+                }
+                sawSession = true
+                when (session.state) {
+                    CallState.CONNECTED, CallState.ON_HOLD -> connection.setActive()
+                    CallState.DISCONNECTED -> {
+                        connection.setDisconnected(DisconnectCause(DisconnectCause.REMOTE))
+                        connection.destroy()
+                        connections.remove(callId)
+                        throw CancellationException("Outgoing call disconnected")
+                    }
+                    else -> { /* DIALING / RINGING: stay dialing */ }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     override fun onCreateIncomingConnection(
