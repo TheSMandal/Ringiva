@@ -1088,9 +1088,13 @@ object SipEngine {
             }
             val reported = try {
                 val vec = ep.codecEnum()
-                val count = try { vec.size() } catch (_: Throwable) { 0 }
+                // NOTE: CodecInfoVector extends java.util.AbstractList, so
+                // Kotlin exposes `size` as a property, not a method:
+                // vec.size() fails ("expression 'size' of type 'Int' cannot
+                // be invoked as a function"). Use the property / operator.
+                val count = try { vec.size } catch (_: Throwable) { 0 }
                 val ids = (0 until count).mapNotNull { i ->
-                    try { vec.get(i)?.codecId } catch (_: Throwable) { null }
+                    try { vec[i]?.codecId } catch (_: Throwable) { null }
                 }.filter { it.isNotBlank() }
                 ids
             } catch (e: Throwable) {
