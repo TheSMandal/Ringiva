@@ -14,7 +14,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioProcessingManager
 import com.example.audio.AudioRouteManager
-import com.example.audio.CallRecorder
 import com.example.audio.RingtonePlayer
 import com.example.data.VoiphoneDatabase
 import com.example.data.entity.*
@@ -35,7 +34,6 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
     val sipEngine = SipEngine.getInstance(application)
     val audioProcessing = AudioProcessingManager(application)
     val audioRoute = AudioRouteManager(application)
-    private val callRecorder = CallRecorder(application)
     private val ringtonePlayer = RingtonePlayer(application)
 
     // Data Flows
@@ -132,6 +130,14 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
 
     // Keep track of recorded call IDs to prevent duplicate CallRecord insertions
     private val recordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // Bug 2: guards against double-tap. With the engine call now async
+    // (below), two rapid taps would otherwise fire two INVITEs — DialDuo
+    // blocks exactly this in makeCallOnThread ("two INVITEs for the same
+    // destination get fired and the failed second one tears the first
+    // call's session/UI down"). Set and cleared only on the main thread,
+    // so UI taps are serialised exactly as the old blocking call did.
+    private var placingCall = false
 
     init {
         // Keep in-memory caller ID resolver cache synced with database
@@ -249,17 +255,39 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
         }
         SipLogger.log("VoiphoneViewModel", "[UI-CALL-NORMALIZED] Normalized destination: '$targetNumber', resolvedName='$resolvedName'")
 
-        val callStarted = sipEngine.startOutgoingCall(targetNumber, resolvedName, currentAcc)
-        SipLogger.log("VoiphoneViewModel", "[UI-CALL-RESULT] sipEngine.startOutgoingCall returned: $callStarted")
-        if (callStarted) {
-            VoipCallService.startServiceForOutgoingCall(getApplication(), targetNumber, resolvedName)
-        } else {
-            val errorMsg = sipEngine.lastCallError ?: "Unable to place call. Please check your SIP account configuration in Settings."
-            android.widget.Toast.makeText(
-                getApplication(),
-                errorMsg,
-                android.widget.Toast.LENGTH_LONG
-            ).show()
+        // Bug 2 (DialDuo parity): startOutgoingCall blocks on the PJSIP
+        // worker thread (runOnPjsipThreadAndWait, up to 10 s). Calling it
+        // here on the main thread froze the UI — every tab tap did nothing
+        // until it returned. DialDuo's identical helper documents "only
+        // call from a non-main thread" and routes makeCall through
+        // Dispatchers.IO, so do the same: the engine call runs on IO and
+        // the service start / error toast come back on Main.
+        if (placingCall) {
+            SipLogger.log("VoiphoneViewModel", "[UI-CALL-INIT] MakeCall ignored: a call is already being placed", false)
+            return
+        }
+        placingCall = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val callStarted = try {
+                sipEngine.startOutgoingCall(targetNumber, resolvedName, currentAcc)
+            } catch (t: Throwable) {
+                SipLogger.log("VoiphoneViewModel", "[UI-CALL-RESULT] startOutgoingCall threw: ${t.message}", true)
+                false
+            }
+            SipLogger.log("VoiphoneViewModel", "[UI-CALL-RESULT] sipEngine.startOutgoingCall returned: $callStarted")
+            withContext(Dispatchers.Main) {
+                placingCall = false
+                if (callStarted) {
+                    VoipCallService.startServiceForOutgoingCall(getApplication(), targetNumber, resolvedName)
+                } else {
+                    val errorMsg = sipEngine.lastCallError ?: "Unable to place call. Please check your SIP account configuration in Settings."
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        errorMsg,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 

@@ -196,8 +196,8 @@ class SipCallDelegate(
                 if (rttMs != null) s = s.copy(rttMs = rttMs)
                 s = when (encrypted) {
                     true -> s.copy(isEncrypted = true, encryptionType = "SRTP (AES-128)")
-                    false -> s.copy(isEncrypted = false)
-                    null -> s.copy(isEncrypted = false, encryptionType = "Unknown")
+                    false -> s.copy(isEncrypted = false, encryptionType = "None")
+                    null -> s.copy(isEncrypted = null, encryptionType = null)
                 }
                 s = s.copy(rating = rating, rtpStatus = "Active (Bidirectional RTP)")
                 cur.copy(stats = s)
@@ -353,12 +353,13 @@ class SipCallDelegate(
                             )
                             false -> it.stats.copy(
                                 rtpStatus = "Active (Bidirectional RTP)",
-                                isEncrypted = false
+                                isEncrypted = false,
+                                encryptionType = "None"
                             )
                             null -> it.stats.copy(
                                 rtpStatus = "Active (Bidirectional RTP)",
-                                isEncrypted = false,
-                                encryptionType = "Unknown"
+                                isEncrypted = null,
+                                encryptionType = null
                             )
                         }
                     )

@@ -11,8 +11,9 @@ package com.example
 object DeveloperConfig {
     const val APP_NAME = "Voiphone"
     const val APP_TAGLINE = "Premium SIP & VoIP Client"
-    const val APP_VERSION = "1.0.0"
-    const val BUILD_NUMBER = "100"
+    // NOTE: no hardcoded APP_VERSION / BUILD_NUMBER here — About reads the
+    // real values from BuildConfig.VERSION_NAME / VERSION_CODE so the
+    // displayed version can never drift from the gradle version again.
     const val SIP_ENGINE_NAME = "Voiphone Core SIP Engine (RFC 3261 / RFC 2617)"
 
     const val DEVELOPER_NAME = "Samim Mandal"

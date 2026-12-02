@@ -66,14 +66,21 @@ object CountryDialingHelper {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return ""
 
-        // 1. Check for SIP URI
+        // 1. Check for SIP URI. A SIP URI never contains whitespace — strip
+        // it (DialDuo formatDialUri parity). A display-formatted history
+        // number such as "sip:+91 97756 63225@domain" would otherwise reach
+        // PJSIP and be rejected as an invalid URI.
         if (trimmed.startsWith("sip:", ignoreCase = true) || trimmed.contains("@")) {
-            return trimmed
+            return trimmed.filter { !it.isWhitespace() }
         }
 
-        // 2. If user already entered an international number beginning with '+', respect as-is
+        // 2. If user already entered an international number beginning with '+',
+        // respect it as-is — but strip display formatting (spaces, dashes,
+        // parentheses). Call history stores display-formatted numbers such as
+        // "+91 97756 63225"; returning those unchanged builds
+        // "sip:+91 97756 63225@domain", which pjsua_call_make_call rejects.
         if (trimmed.startsWith("+")) {
-            return trimmed
+            return "+" + trimmed.filter { it.isDigit() }
         }
 
         // 3. Short PBX extensions, feature codes (e.g. *43, #, or <= 5 digits) remain local

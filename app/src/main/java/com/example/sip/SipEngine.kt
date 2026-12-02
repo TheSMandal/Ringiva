@@ -464,11 +464,16 @@ object SipEngine {
         }
         SipLogger.log(TAG, "[OUTGOING-CALL-FLOW][Step 2/6] Selected account: id=${chosenAcc.id}, name='${chosenAcc.accountName}', server='${chosenAcc.sipServer}'")
 
-        // Determine destination SIP URI
+        // Determine destination SIP URI. DialDuo parity (formatDialUri /
+        // formatSipUri): the URI handed to pjsua_call_make_call must never
+        // contain whitespace. History stores display-formatted numbers
+        // ("+91 97756 63225"), so sanitise here as the last line of defence
+        // no matter which caller path supplied the number.
+        val cleanDest = dest.filter { !it.isWhitespace() }
         val destinationUri = when {
-            dest.startsWith("sip:", ignoreCase = true) || dest.startsWith("sips:", ignoreCase = true) -> dest
-            dest.contains("@") -> "sip:$dest"
-            else -> "sip:$dest@${chosenAcc.sipDomain.ifBlank { chosenAcc.sipServer }}"
+            cleanDest.startsWith("sip:", ignoreCase = true) || cleanDest.startsWith("sips:", ignoreCase = true) -> cleanDest
+            cleanDest.contains("@") -> "sip:$cleanDest"
+            else -> "sip:$cleanDest@${chosenAcc.sipDomain.ifBlank { chosenAcc.sipServer }}"
         }
         SipLogger.log(TAG, "[OUTGOING-CALL-FLOW][Step 3/6] Resolved destinationUri: '$destinationUri'")
 
@@ -562,21 +567,20 @@ object SipEngine {
                     state = CallState.DIALING,
                     startTimeMs = System.currentTimeMillis(),
                     stats = CallQualityStats(
-                        // Nothing is measured yet: codec is still negotiating and
-                        // the numeric fields use -1 as the "no real sample yet"
-                        // sentinel (the stats poll replaces them with live RTCP
-                        // values once media is active). Network/audio route are
-                        // read from the system here, not assumed.
+                        // Nothing is measured yet: codec is still negotiating
+                        // and the numeric fields are null ("—" in the UI)
+                        // until the stats poll fills them with live RTCP
+                        // values once media is active. Network/audio route
+                        // are read from the system here, not assumed.
                         codec = "Negotiating...",
-                        bitrate = "—",
-                        packetLossPct = -1f,
-                        jitterMs = -1f,
-                        rttMs = -1L,
+                        packetLossPct = null,
+                        jitterMs = null,
+                        rttMs = null,
                         rtpStatus = "Dialing...",
                         networkType = currentNetworkType(),
                         audioRoute = currentAudioRouteName(),
-                        isEncrypted = false,
-                        encryptionType = "Unknown",
+                        isEncrypted = null,
+                        encryptionType = null,
                         rating = CallQualityRating.UNAVAILABLE
                     )
                 )
@@ -595,10 +599,24 @@ object SipEngine {
                 } else {
                     "Exception: ${e.javaClass.simpleName} - ${e.message}"
                 }
+                // Native PJSIP errors surface through JNI as
+                // java.lang.RuntimeException whose message is the native
+                // Error.info() text ("Title: pjsua_call_make_call(...)\n
+                // Reason: ..."), so the org.pjsip.pjsua2.Error branch below
+                // never fires for them. Never show that native signature to
+                // the user: show the human-readable Reason line instead
+                // (DialDuo shows only a plain message, never the native text).
                 val userFacingError = if (e is org.pjsip.pjsua2.Error) {
                     "SIP Error (${e.status}): ${e.reason.ifBlank { e.title }}"
                 } else {
-                    "Call setup failed: ${e.message ?: "Unknown error"}"
+                    val reason = e.message
+                        ?.lines()
+                        ?.firstOrNull { it.trim().startsWith("Reason:", ignoreCase = true) }
+                        ?.substringAfter(":", "")
+                        ?.trim()
+                        .orEmpty()
+                    if (reason.isNotBlank()) "Call failed: $reason"
+                    else "Call setup failed. Please check the number and your SIP account."
                 }
                 lastCallError = userFacingError
                 SipLogger.log(TAG, "[JNI-DIAGNOSTIC-CRASH-SOURCE] Native makeCall failed! $errorDetails", true)
@@ -667,7 +685,7 @@ object SipEngine {
                     durationSeconds = 0,
                     sipResponse = "603 Declined by user",
                     transport = transportForAccount(incoming.accountName),
-                    codec = incoming.stats.codec,
+                    codec = incoming.stats.codec ?: "Unknown",
                     networkType = incoming.stats.networkType
                 )
                 engineScope.launch(Dispatchers.IO) {
@@ -891,7 +909,7 @@ object SipEngine {
                     // synthesised from the call duration.
                     sipResponse = if (statusCode > 0) "$statusCode $reasonMsg" else reasonMsg,
                     transport = transportForAccount(session.accountName),
-                    codec = session.stats.codec,
+                    codec = session.stats.codec ?: "Unknown",
                     networkType = session.stats.networkType
                 )
 

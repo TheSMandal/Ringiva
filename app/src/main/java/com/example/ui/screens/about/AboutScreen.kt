@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.DeveloperConfig
 import com.example.ui.components.VoiphoneLogo
 import com.example.ui.theme.VoiphoneGreen
@@ -206,8 +207,8 @@ fun AboutScreen(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    SpecRow("Application Version", DeveloperConfig.APP_VERSION)
-                    SpecRow("Build Number", DeveloperConfig.BUILD_NUMBER)
+                    SpecRow("Application Version", BuildConfig.VERSION_NAME)
+                    SpecRow("Build Number", BuildConfig.VERSION_CODE.toString())
                     SpecRow("Android API Level", "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
                     SpecRow("SIP Engine Architecture", DeveloperConfig.SIP_ENGINE_NAME)
                     SpecRow("Digest Authentication", "RFC 2617 / RFC 3261")

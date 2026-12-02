@@ -147,10 +147,9 @@ class SipAccountDelegate(
                             startTimeMs = System.currentTimeMillis(),
                             stats = CallQualityStats(
                                 codec = "Negotiating...",
-                                bitrate = "64 kbps",
-                                packetLossPct = 0.0f,
-                                jitterMs = 1.0f,
-                                rttMs = 25L,
+                                packetLossPct = null,
+                                jitterMs = null,
+                                rttMs = null,
                                 rtpStatus = "180 Ringing (Incoming Alert)",
                                 networkType = "Wi-Fi",
                                 audioRoute = "Earpiece"

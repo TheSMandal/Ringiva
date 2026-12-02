@@ -65,13 +65,13 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "Codec",
-                    value = stats.codec,
+                    value = stats.codec ?: "—",
                     icon = Icons.Default.GraphicEq,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Bitrate",
-                    value = stats.bitrate,
+                    value = stats.bitrate ?: "—",
                     icon = Icons.Default.Speed,
                     modifier = Modifier.weight(1f)
                 )
@@ -80,13 +80,13 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "Packet Loss",
-                    value = "${stats.packetLossPct}%",
+                    value = stats.packetLossPct?.let { "$it%" } ?: "—",
                     icon = Icons.Default.CompareArrows,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Jitter",
-                    value = "${stats.jitterMs} ms",
+                    value = stats.jitterMs?.let { "$it ms" } ?: "—",
                     icon = Icons.Default.Timeline,
                     modifier = Modifier.weight(1f)
                 )
@@ -95,7 +95,7 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "RTT / Latency",
-                    value = "${stats.rttMs} ms",
+                    value = stats.rttMs?.let { "$it ms" } ?: "—",
                     icon = Icons.Default.Timer,
                     modifier = Modifier.weight(1f)
                 )
@@ -116,8 +116,12 @@ fun CallQualityMonitorView(
                 )
                 MetricItem(
                     label = "Encryption",
-                    value = if (stats.isEncrypted) stats.encryptionType else "Unencrypted",
-                    icon = if (stats.isEncrypted) Icons.Default.Lock else Icons.Default.LockOpen,
+                    value = when (stats.isEncrypted) {
+                        true -> stats.encryptionType ?: "SRTP"
+                        false -> "Unencrypted"
+                        null -> "Unknown"
+                    },
+                    icon = if (stats.isEncrypted == true) Icons.Default.Lock else Icons.Default.LockOpen,
                     modifier = Modifier.weight(1f)
                 )
             }
