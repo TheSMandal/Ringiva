@@ -42,12 +42,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.DtmfPlayer
+import com.example.data.DialSearch
 import com.example.data.entity.CallRecordEntity
 import com.example.data.entity.ContactEntity
 import com.example.data.preferences.DialPadConfig
@@ -60,6 +64,7 @@ import com.example.ui.screens.contacts.AddEditContactDialog
 import com.example.ui.screens.recents.CallDetailDialog
 import com.example.ui.theme.SteelBorder
 import com.example.ui.theme.VivoCallGreen
+import com.example.ui.theme.VoiphoneGreen
 import com.example.ui.theme.VivoChevronBgDark
 import com.example.ui.theme.VivoChevronBgLight
 import com.example.ui.theme.VivoChevronFgDark
@@ -90,6 +95,7 @@ fun KeypadScreen(
     val enteredNumber by viewModel.enteredNumber.collectAsState()
     val callHistory by viewModel.callHistory.collectAsState()
     val matchingContacts by viewModel.matchingContacts.collectAsState()
+    val liveSearch by viewModel.liveDialSearch.collectAsState()
     val dialConfig by viewModel.dialPadConfig.collectAsState()
 
     val dtmfPlayer = remember { DtmfPlayer(context) }
@@ -175,24 +181,32 @@ fun KeypadScreen(
                 .nestedScroll(nestedScrollConnection)
         ) {
             // Upper Content: All/Missed toggle + vertically scrollable
-            // Recent Calls list (flat Vivo rows with dividers).
+            // Recent Calls list (flat Vivo rows with dividers). While
+            // digits are typed (v1.1.12 live search), the toggle hides
+            // and this area shows the live matches above the keypad
+            // instead — contacts + recents, green highlight, tap calls.
+            // Clearing the field brings the normal recents back.
+            val isSearching = enteredNumber.isNotEmpty()
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
                 // All / Missed segmented toggle (131x29dp), centred.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 31.dp, bottom = 18.dp),
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    RecentsFilterToggle(
-                        selected = recentsFilter,
-                        onSelect = { recentsFilter = it },
-                        isDarkTheme = isDarkTheme
-                    )
+                // Hidden while searching: Vivo's search shows only matches.
+                if (!isSearching) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 31.dp, bottom = 18.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        RecentsFilterToggle(
+                            selected = recentsFilter,
+                            onSelect = { recentsFilter = it },
+                            isDarkTheme = isDarkTheme
+                        )
+                    }
                 }
 
                 Box(
@@ -200,7 +214,41 @@ fun KeypadScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    if (visibleCalls.isEmpty()) {
+                    if (isSearching) {
+                        // Vivo-style live matches above the keypad.
+                        if (liveSearch.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No matching contacts or calls",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp)
+                            ) {
+                                items(
+                                    liveSearch,
+                                    key = { it.dialNumber + "|" + it.isContact + "|" + it.timestamp }
+                                ) { result ->
+                                    DialSearchRow(
+                                        result = result,
+                                        isDarkTheme = isDarkTheme,
+                                        onClick = {
+                                            viewModel.makeCall(result.dialNumber, result.callName)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else if (visibleCalls.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -980,6 +1028,135 @@ fun RecentCallRow(
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+    }
+}
+
+/**
+ * Vivo-style live-search row (v1.1.12): the same 75dp flat row as
+ * RecentCallRow — name 17sp, number/state 13sp, time 13sp — but the
+ * matched digits/letters are highlighted in VoiPhone green (#22C55E),
+ * and the whole row dials the number directly on tap (no chevron, no
+ * detail dialog), exactly like Vivo. Contact matches have no direction
+ * arrow (Vivo shows none); the empty 28dp slot keeps the text aligned
+ * with recent rows. Unsaved callers show the telecom circle under the
+ * number ("West Bengal, India") when the series maps to one.
+ */
+@Composable
+private fun DialSearchRow(
+    result: DialSearch.Result,
+    isDarkTheme: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isMissed = result.callType == "Missed" || result.callType == "Rejected" || result.callType == "Failed"
+    val titleColor = if (isMissed) VivoMissedRed else MaterialTheme.colorScheme.onSurface
+    val arrow: String? = when {
+        isMissed -> "↘"
+        result.callType == "Incoming" -> "↙"
+        result.callType == "Outgoing" -> "↗"
+        else -> null
+    }
+    val arrowColor = when {
+        isMissed -> VivoMissedRed
+        result.callType == "Incoming" -> VivoCallGreen
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(75.dp)
+                .clickable { onClick() }
+                .testTag("dial_search_${result.dialNumber.filter { it.isDigit() }}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (result.isContact || arrow == null) {
+                Spacer(modifier = Modifier.width(28.dp))
+            } else {
+                Text(
+                    text = arrow,
+                    fontSize = 20.sp,
+                    color = arrowColor,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(28.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = annotatedWithHighlight(result.displayName, result.nameHighlight, VoiphoneGreen),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (result.displayNumber.isNotBlank() || result.stateLine != null) {
+                    Text(
+                        text = if (result.displayNumber.isNotBlank()) {
+                            annotatedWithHighlight(result.displayNumber, result.numberHighlight, VoiphoneGreen)
+                        } else {
+                            AnnotatedString(result.stateLine ?: "")
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!result.isContact) {
+                Text(
+                    text = formatRecentTime(result.timestamp),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+    }
+}
+
+/**
+ * Text with the matched ranges coloured green (Vivo highlights the
+ * matched digits; VoiPhone's green is #22C55E). Ranges are inclusive
+ * and are clipped to the text length.
+ */
+private fun annotatedWithHighlight(
+    text: String,
+    ranges: List<IntRange>,
+    highlight: Color
+): AnnotatedString {
+    if (ranges.isEmpty() || text.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        for (range in ranges) {
+            val start = range.first.coerceIn(0, text.length)
+            val end = (range.last + 1).coerceIn(0, text.length)
+            if (start < end) {
+                addStyle(SpanStyle(color = highlight), start, end)
+            }
+        }
+    }
+}
+
+/** "h:mm a" today, "MMM d" otherwise — same as RecentCallRow. */
+private fun formatRecentTime(timestamp: Long): String {
+    val date = Date(timestamp)
+    val now = Calendar.getInstance()
+    val callCal = Calendar.getInstance().apply { time = date }
+    return if (now.get(Calendar.DAY_OF_YEAR) == callCal.get(Calendar.DAY_OF_YEAR) &&
+        now.get(Calendar.YEAR) == callCal.get(Calendar.YEAR)) {
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(date)
+    } else {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(date)
     }
 }
 

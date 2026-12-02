@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioProcessingManager
 import com.example.audio.AudioRouteManager
 import com.example.audio.RingtonePlayer
+import com.example.data.DialSearch
 import com.example.data.VoiphoneDatabase
 import com.example.data.entity.*
 import com.example.data.preferences.*
@@ -113,6 +114,25 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
             emptyList()
         } else {
             callerIdResolver.findMatchesForDialpad(query, 4)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Vivo-style live search (v1.1.12): while digits are typed on the
+    // dial pad, matches from contacts + call history appear above the
+    // keypad. Same 100ms debounce as matchingContacts; the list is
+    // empty while the dial field is empty, so the normal recents show.
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val liveDialSearch: StateFlow<List<DialSearch.Result>> = combine(
+        _enteredNumber.debounce(100),
+        contacts,
+        callHistory
+    ) { query, contactsList, history ->
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            DialSearch.findMatches(query, contactsList, history)
         }
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
