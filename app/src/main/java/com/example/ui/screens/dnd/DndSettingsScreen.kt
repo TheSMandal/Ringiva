@@ -1,0 +1,192 @@
+package com.example.ui.screens.dnd
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.VoiphoneGreen
+import com.example.ui.viewmodel.VoiphoneViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DndSettingsScreen(
+    viewModel: VoiphoneViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dndConfig by viewModel.dndConfig.collectAsState()
+    var currentConfig by remember(dndConfig) { mutableStateOf(dndConfig) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Do Not Disturb (DND)", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        },
+        modifier = modifier.fillMaxSize()
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Master Toggle Card
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DoNotDisturbOn,
+                            contentDescription = null,
+                            tint = if (currentConfig.isEnabled) VoiphoneGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Do Not Disturb Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (currentConfig.isEnabled) "DND is actively silencing calls" else "Calls will ring normally",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Switch(
+                        checked = currentConfig.isEnabled,
+                        onCheckedChange = {
+                            val updated = currentConfig.copy(isEnabled = it)
+                            currentConfig = updated
+                            viewModel.preferences.updateDndConfig(updated)
+                        }
+                    )
+                }
+            }
+
+            // Exceptions & Rule Configs
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Behavior & Silence Options",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Silence Ringtone", fontSize = 14.sp)
+                            Text("Mutes audible ringer while DND is active", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = currentConfig.silenceRingtone,
+                            onCheckedChange = {
+                                val updated = currentConfig.copy(silenceRingtone = it)
+                                currentConfig = updated
+                                viewModel.preferences.updateDndConfig(updated)
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Silence Vibration", fontSize = 14.sp)
+                            Text("Suppresses haptic motor when incoming calls arrive", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = currentConfig.silenceVibration,
+                            onCheckedChange = {
+                                val updated = currentConfig.copy(silenceVibration = it)
+                                currentConfig = updated
+                                viewModel.preferences.updateDndConfig(updated)
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Allow Favorite Contacts", fontSize = 14.sp)
+                            Text("Calls from starred contacts bypass DND silence", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = currentConfig.allowFavorites,
+                            onCheckedChange = {
+                                val updated = currentConfig.copy(allowFavorites = it)
+                                currentConfig = updated
+                                viewModel.preferences.updateDndConfig(updated)
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Directly Reject (Busy Here 486)", fontSize = 14.sp)
+                            Text("Sends SIP 486 Busy response instead of silent ringing", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = currentConfig.rejectCalls,
+                            onCheckedChange = {
+                                val updated = currentConfig.copy(rejectCalls = it)
+                                currentConfig = updated
+                                viewModel.preferences.updateDndConfig(updated)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,532 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioProcessingManager
+import com.example.audio.AudioRouteManager
+import com.example.audio.CallRecorder
+import com.example.audio.RingtonePlayer
+import com.example.data.VoiphoneDatabase
+import com.example.data.entity.*
+import com.example.data.preferences.*
+import com.example.data.security.KeystoreHelper
+import com.example.service.VoipCallService
+import com.example.sip.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class VoiphoneViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = VoiphoneDatabase.getInstance(application)
+    val preferences = VoiphonePreferences(application)
+    val sipEngine = SipEngine.getInstance(application)
+    val audioProcessing = AudioProcessingManager(application)
+    val audioRoute = AudioRouteManager(application)
+    private val callRecorder = CallRecorder(application)
+    private val ringtonePlayer = RingtonePlayer(application)
+
+    // Data Flows
+    val accounts = db.sipAccountDao().getAllAccountsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val activeAccount = accounts.map { list ->
+        list.find { it.isDefault } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val contacts = db.contactDao().getAllContactsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val favorites = db.contactDao().getFavoritesFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val callHistory = db.callRecordDao().getAllCallsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val recordings = db.callRecordingDao().getAllRecordingsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val blockedNumbers = db.blockedNumberDao().getAllBlockedFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Active & Incoming Calls
+    val activeCall = sipEngine.activeCall
+    val incomingCall = sipEngine.incomingCall
+
+    // Preferences Flows
+    val dialPadConfig = preferences.dialPadConfig
+    val callerIdConfig = preferences.callerIdConfig
+    val callScreenConfig = preferences.callScreenConfig
+    val dndConfig = preferences.dndConfig
+    val recordingConfig = preferences.recordingConfig
+    val themeConfig = preferences.themeConfig
+    val selectedCountry = preferences.selectedCountry
+
+    val callerIdResolver = com.example.data.CallerIdResolver.getInstance(application)
+
+    // Codecs
+    private val _codecs = MutableStateFlow(CodecRegistry.getDefaultCodecs())
+    val codecs: StateFlow<List<SipCodec>> = _codecs.asStateFlow()
+
+    // Keypad Input
+    private val _enteredNumber = MutableStateFlow("")
+    val enteredNumber: StateFlow<String> = _enteredNumber.asStateFlow()
+
+    // Fast background debounced contact matching for dialpad using CallerIdResolver
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val matchingContacts: StateFlow<List<ContactEntity>> = combine(
+        _enteredNumber.debounce(100),
+        contacts
+    ) { query, _ ->
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            callerIdResolver.findMatchesForDialpad(query, 4)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Test Registration State
+    private val _testReport = MutableStateFlow<TestRegistrationReport?>(null)
+    val testReport: StateFlow<TestRegistrationReport?> = _testReport.asStateFlow()
+
+    private val _isTestingRegistration = MutableStateFlow(false)
+    val isTestingRegistration: StateFlow<Boolean> = _isTestingRegistration.asStateFlow()
+
+    private val _isSyncingContacts = MutableStateFlow(false)
+    val isSyncingContacts: StateFlow<Boolean> = _isSyncingContacts.asStateFlow()
+
+    // Keep track of recorded call IDs to prevent duplicate CallRecord insertions
+    private val recordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    init {
+        // Keep in-memory caller ID resolver cache synced with database
+        viewModelScope.launch {
+            contacts.collect { list ->
+                callerIdResolver.updateCache(list)
+            }
+        }
+
+        // Auto-sync phone address book if permission is granted
+        if (com.example.data.DeviceContactsHelper.hasContactsPermission(application)) {
+            syncDeviceContacts()
+        }
+    }
+
+    // Keypad Actions
+    fun appendDigit(digit: Char) {
+        _enteredNumber.value += digit
+    }
+
+    fun appendPlus() {
+        if (_enteredNumber.value.isEmpty()) {
+            _enteredNumber.value = "+"
+        } else {
+            _enteredNumber.value += "+"
+        }
+    }
+
+    fun deleteDigit() {
+        if (_enteredNumber.value.isNotEmpty()) {
+            _enteredNumber.value = _enteredNumber.value.dropLast(1)
+        }
+    }
+
+    fun clearNumber() {
+        _enteredNumber.value = ""
+    }
+
+    fun setEnteredNumber(number: String) {
+        _enteredNumber.value = number
+    }
+
+    // Calling Actions
+    fun selectCountry(country: CountryDialingInfo) {
+        preferences.updateSelectedCountry(country)
+    }
+
+    fun resetDefaultCountry() {
+        preferences.resetToDefaultCountry()
+    }
+
+    fun makeCall(numberOrUri: String = _enteredNumber.value, name: String = "") {
+        val trimmedInput = numberOrUri.trim()
+        if (trimmedInput.isBlank()) {
+            // Check if there is a previous call in history to redial (standard Android dialer behavior)
+            val lastCall = callHistory.value.firstOrNull { it.callerNumber.isNotBlank() }
+            if (lastCall != null && _enteredNumber.value.isBlank()) {
+                _enteredNumber.value = lastCall.callerNumber
+                SipLogger.log("VoiphoneViewModel", "[UI-CALL-REDIAL] Auto-filled last call number: '${lastCall.callerNumber}'", false)
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Redial: ${lastCall.callerNumber}",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            SipLogger.log("VoiphoneViewModel", "[UI-CALL-INIT] MakeCall ignored: no number entered", false)
+            android.widget.Toast.makeText(
+                getApplication(),
+                "Please enter a number or SIP URI to call",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        SipLogger.log("VoiphoneViewModel", "[UI-CALL-INIT] User triggered makeCall with input='$trimmedInput', name='$name'")
+        val currentAcc = activeAccount.value
+
+        // Check microphone permission before calling
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(),
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        SipLogger.log("VoiphoneViewModel", "[UI-CALL-PERM] RECORD_AUDIO permission granted=$hasMic, activeAccount=${currentAcc?.accountName ?: "NONE"}")
+
+        if (!hasMic) {
+            android.widget.Toast.makeText(
+                getApplication(),
+                "Microphone permission is required to place SIP calls",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        // Normalize destination number according to user-selected country code rules
+        val targetNumber = CountryDialingHelper.normalizeOutgoingNumber(numberOrUri, selectedCountry.value)
+        val resolvedName = if (name.isNotBlank()) name else {
+            val matched = callerIdResolver.resolve(targetNumber) ?: callerIdResolver.resolve(trimmedInput)
+            matched?.name ?: ""
+        }
+        SipLogger.log("VoiphoneViewModel", "[UI-CALL-NORMALIZED] Normalized destination: '$targetNumber', resolvedName='$resolvedName'")
+
+        val callStarted = sipEngine.startOutgoingCall(targetNumber, resolvedName, currentAcc)
+        SipLogger.log("VoiphoneViewModel", "[UI-CALL-RESULT] sipEngine.startOutgoingCall returned: $callStarted")
+        if (callStarted) {
+            VoipCallService.startServiceForOutgoingCall(getApplication(), targetNumber, resolvedName)
+        } else {
+            val errorMsg = sipEngine.lastCallError ?: "Unable to place call. Please check your SIP account configuration in Settings."
+            android.widget.Toast.makeText(
+                getApplication(),
+                errorMsg,
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    fun answerCall() {
+        sipEngine.answerIncomingCall()
+    }
+
+    fun rejectCall() {
+        sipEngine.rejectIncomingCall()
+    }
+
+    fun endCall() {
+        sipEngine.endCall()
+    }
+
+    fun toggleMute() = sipEngine.toggleMute()
+    fun toggleSpeaker() = sipEngine.toggleSpeaker()
+    fun toggleBluetooth() = sipEngine.toggleBluetooth()
+    fun toggleHold() = sipEngine.toggleHold()
+    fun sendDtmf(digit: Char) = sipEngine.sendDtmf(digit)
+    fun transferCall(targetUri: String, isAttended: Boolean = false) =
+        sipEngine.transferCall(targetUri, isAttended)
+
+    val currentAudioRoute: StateFlow<com.example.audio.AudioDeviceRoute> = audioRoute.currentRoute
+    val availableAudioRoutes: StateFlow<List<com.example.audio.AudioDeviceRoute>> = audioRoute.availableRoutes
+    val isBluetoothConnected: StateFlow<Boolean> = audioRoute.isBluetoothConnected
+
+    fun toggleAudioRoute() {
+        audioRoute.toggleRoute()
+    }
+
+    fun setAudioRoute(route: com.example.audio.AudioDeviceRoute) {
+        audioRoute.setRoute(route)
+    }
+
+    fun toggleRecording(): Boolean {
+        return sipEngine.toggleRecording()
+    }
+
+    fun simulateIncomingCall(name: String = "Samim Mandal", number: String = "+1 (555) 019-2831") {
+        sipEngine.triggerIncomingCall(
+            fromName = name,
+            fromNumber = number,
+            fromUri = "sip:samim@voiphone.org",
+            accountName = activeAccount.value?.accountName ?: "Voiphone Primary SIP"
+        )
+    }
+
+    // Account Management
+    fun saveAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            if (account.isDefault) {
+                db.sipAccountDao().clearDefaultFlags()
+            }
+            if (account.id == 0L) {
+                db.sipAccountDao().insertAccount(account)
+            } else {
+                db.sipAccountDao().updateAccount(account)
+            }
+        }
+    }
+
+    fun deleteAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            db.sipAccountDao().deleteAccount(account)
+        }
+    }
+
+    fun setDefaultAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            db.sipAccountDao().clearDefaultFlags()
+            db.sipAccountDao().updateAccount(account.copy(isDefault = true))
+        }
+    }
+
+    fun testAccountRegistration(account: SipAccountEntity, passwordPlain: String? = null) {
+        viewModelScope.launch {
+            _isTestingRegistration.value = true
+            _testReport.value = null
+            val report = sipEngine.testRegistration(account, passwordPlain)
+            _testReport.value = report
+            _isTestingRegistration.value = false
+
+            // Update registration status in DB
+            val status = if (report.success) "Registered" else "Registration Failed"
+            db.sipAccountDao().updateRegistrationStatus(
+                id = account.id,
+                status = status,
+                error = report.errorMessage,
+                code = report.statusCode,
+                timestamp = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun clearTestReport() {
+        _testReport.value = null
+    }
+
+    // Contacts
+    fun syncDeviceContacts() {
+        if (!com.example.data.DeviceContactsHelper.hasContactsPermission(getApplication())) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isSyncingContacts.value = true
+            try {
+                val deviceContacts = com.example.data.DeviceContactsHelper.loadDeviceContacts(getApplication())
+                if (deviceContacts.isNotEmpty()) {
+                    val existingNumbers = db.contactDao().getAllPhoneNumbers()
+                        .map { it.filter { ch -> ch.isDigit() || ch == '+' } }
+                        .toSet()
+                    val newContacts = deviceContacts.filter { dc ->
+                        val clean = dc.primaryNumber.filter { ch -> ch.isDigit() || ch == '+' }
+                        clean.isNotBlank() && !existingNumbers.contains(clean)
+                    }
+                    if (newContacts.isNotEmpty()) {
+                        db.contactDao().insertAll(newContacts)
+                        SipLogger.log("VoiphoneViewModel", "Imported ${newContacts.size} new device contacts into Voiphone")
+                    }
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("VoiphoneViewModel", "syncDeviceContacts failed: ${e.message}", true)
+            } finally {
+                _isSyncingContacts.value = false
+            }
+        }
+    }
+
+    fun toggleFavorite(contact: ContactEntity) {
+        viewModelScope.launch {
+            db.contactDao().setFavorite(contact.id, !contact.isFavorite)
+        }
+    }
+
+    fun saveContact(
+        contact: ContactEntity,
+        saveToDevice: Boolean = false,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            var deviceSuccess = true
+            try {
+                if (saveToDevice && contact.id == 0L && !contact.isDeviceContact) {
+                    if (com.example.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
+                        deviceSuccess = com.example.data.DeviceContactsHelper.insertDeviceContact(
+                            getApplication(),
+                            contact.name,
+                            contact.primaryNumber,
+                            contact.sipUri
+                        )
+                    }
+                } else if (contact.isDeviceContact) {
+                    if (com.example.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
+                        deviceSuccess = com.example.data.DeviceContactsHelper.updateDeviceContact(
+                            getApplication(),
+                            contact,
+                            contact.name,
+                            contact.primaryNumber
+                        )
+                    }
+                }
+
+                if (contact.id == 0L) {
+                    db.contactDao().insertContact(contact)
+                } else {
+                    db.contactDao().updateContact(contact)
+                }
+                withContext(Dispatchers.Main) {
+                    onComplete(deviceSuccess)
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("VoiphoneViewModel", "saveContact error: ${e.message}", true)
+                withContext(Dispatchers.Main) {
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    fun deleteContact(
+        contact: ContactEntity,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            var deviceSuccess = true
+            try {
+                if (contact.isDeviceContact) {
+                    deviceSuccess = com.example.data.DeviceContactsHelper.deleteDeviceContact(
+                        getApplication(),
+                        contact
+                    )
+                }
+                db.contactDao().deleteContact(contact)
+                withContext(Dispatchers.Main) {
+                    onComplete(deviceSuccess)
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("VoiphoneViewModel", "deleteContact error: ${e.message}", true)
+                withContext(Dispatchers.Main) {
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    // Call Screen Studio Controls
+    fun updateCallScreenConfig(config: com.example.data.preferences.CallScreenConfig) {
+        preferences.updateCallScreenConfig(config)
+    }
+
+    fun applyCallScreenPreset(presetName: String) {
+        val preset = com.example.data.preferences.CallScreenConfig.getPresetConfig(presetName)
+        preferences.updateCallScreenConfig(preset)
+    }
+
+    // Blocked numbers
+    fun blockNumber(numberOrUri: String, label: String = "Blocked Caller") {
+        viewModelScope.launch {
+            val blocked = BlockedNumberEntity(
+                pattern = numberOrUri,
+                blockType = if (numberOrUri.contains("@")) "SipUri" else "Number",
+                label = label
+            )
+            db.blockedNumberDao().insertBlocked(blocked)
+        }
+    }
+
+    fun unblock(blocked: BlockedNumberEntity) {
+        viewModelScope.launch {
+            db.blockedNumberDao().deleteBlocked(blocked)
+        }
+    }
+
+    // Call History
+    fun deleteCallRecord(call: CallRecordEntity) {
+        viewModelScope.launch {
+            db.callRecordDao().deleteCall(call)
+        }
+    }
+
+    fun clearCallHistory() {
+        viewModelScope.launch {
+            db.callRecordDao().clearHistory()
+        }
+    }
+
+    // Recordings
+    fun deleteRecording(rec: CallRecordingEntity) {
+        viewModelScope.launch {
+            try {
+                java.io.File(rec.filePath).delete()
+            } catch (_: Exception) {}
+            db.callRecordingDao().deleteRecording(rec)
+        }
+    }
+
+    fun renameRecording(rec: CallRecordingEntity, newName: String) {
+        viewModelScope.launch {
+            db.callRecordingDao().renameRecording(rec.id, newName)
+        }
+    }
+
+    // Codecs toggle & priority
+    fun toggleCodec(codecId: String) {
+        _codecs.value = _codecs.value.map {
+            if (it.id == codecId) it.copy(isEnabled = !it.isEnabled) else it
+        }
+    }
+
+    // Diagnostics Helpers
+    suspend fun runStunTest(server: String): StunResult {
+        val parts = server.split(":")
+        val host = parts[0]
+        val port = parts.getOrNull(1)?.toIntOrNull() ?: 19302
+        return StunClient.query(host, port)
+    }
+
+    suspend fun runDnsTest(domain: String): DnsResult {
+        return DnsResolver.resolve(domain)
+    }
+
+    fun checkBatteryOptimization(): Boolean {
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm?.isIgnoringBatteryOptimizations(getApplication<Application>().packageName) ?: true
+        } else true
+    }
+
+    fun getNetworkInfo(): Pair<String, String> {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return Pair("Unknown", "Unavailable")
+        val network = cm.activeNetwork ?: return Pair("No Connection", "Disconnected")
+        val caps = cm.getNetworkCapabilities(network) ?: return Pair("Unknown", "No capabilities")
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Pair("Wi-Fi", "High Speed Local Wireless")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Pair("Mobile Data", "Cellular (4G/5G)")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Pair("Ethernet", "Wired LAN")
+            else -> Pair("Active Network", "Online")
+        }
+    }
+}

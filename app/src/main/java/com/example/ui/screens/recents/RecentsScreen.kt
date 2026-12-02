@@ -1,0 +1,281 @@
+package com.example.ui.screens.recents
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMade
+import androidx.compose.material.icons.automirrored.filled.CallMissed
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.entity.CallRecordEntity
+import com.example.data.entity.ContactEntity
+import com.example.ui.components.VoiphoneLogo
+import com.example.ui.screens.contacts.AddEditContactDialog
+import com.example.ui.theme.VoiphoneCallRed
+import com.example.ui.theme.VoiphoneGreen
+import com.example.ui.viewmodel.VoiphoneViewModel
+import java.text.SimpleDateFormat
+import java.util.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RecentsScreen(
+    viewModel: VoiphoneViewModel,
+    modifier: Modifier = Modifier
+) {
+    val allCalls by viewModel.callHistory.collectAsState()
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("All", "Incoming", "Outgoing", "Missed", "Rejected", "Failed")
+
+    var selectedCallForDetail by remember { mutableStateOf<CallRecordEntity?>(null) }
+    var contactToSaveFromRecents by remember { mutableStateOf<ContactEntity?>(null) }
+
+    val filteredCalls = remember(allCalls, selectedTab) {
+        when (selectedTab) {
+            1 -> allCalls.filter { it.callType == "Incoming" }
+            2 -> allCalls.filter { it.callType == "Outgoing" }
+            3 -> allCalls.filter { it.callType == "Missed" }
+            4 -> allCalls.filter { it.callType == "Rejected" }
+            5 -> allCalls.filter { it.callType == "Failed" }
+            else -> allCalls
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        // Top filter chips
+        ScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 0.dp,
+            divider = {},
+            indicator = {},
+            containerColor = Color.Transparent,
+            modifier = Modifier.padding(bottom = 8.dp)
+        ) {
+            tabs.forEachIndexed { index, tabTitle ->
+                val isSelected = selectedTab == index
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { selectedTab = index },
+                    label = { Text(tabTitle) },
+                    modifier = Modifier.padding(end = 6.dp),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = VoiphoneGreen,
+                        selectedLabelColor = Color.White
+                    )
+                )
+            }
+        }
+
+        if (filteredCalls.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    VoiphoneLogo(size = 64.dp)
+                    Text(
+                        text = "No ${tabs[selectedTab]} Calls",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Your SIP call history will appear here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(filteredCalls, key = { it.id }) { call ->
+                    CallHistoryItem(
+                        call = call,
+                        onClick = { selectedCallForDetail = call },
+                        onCallClick = { viewModel.makeCall(call.callerNumber, call.callerName) }
+                    )
+                }
+            }
+        }
+    }
+
+    selectedCallForDetail?.let { call ->
+        CallDetailDialog(
+            call = call,
+            onDismiss = { selectedCallForDetail = null },
+            onCallAgain = {
+                selectedCallForDetail = null
+                viewModel.makeCall(call.callerNumber, call.callerName)
+            },
+            onAddContact = {
+                val callToSave = selectedCallForDetail
+                selectedCallForDetail = null
+                if (callToSave != null) {
+                    val initialName = if (callToSave.callerName.isNotBlank() && callToSave.callerName != callToSave.callerNumber && callToSave.callerName != "Unknown") {
+                        callToSave.callerName
+                    } else {
+                        ""
+                    }
+                    contactToSaveFromRecents = ContactEntity(
+                        name = initialName,
+                        primaryNumber = callToSave.callerNumber,
+                        sipUri = callToSave.sipUri.ifBlank { null }
+                    )
+                }
+            },
+            onBlockNumber = {
+                selectedCallForDetail = null
+                viewModel.blockNumber(call.callerNumber, call.callerName)
+            },
+            onDelete = {
+                selectedCallForDetail = null
+                viewModel.deleteCallRecord(call)
+            }
+        )
+    }
+
+    contactToSaveFromRecents?.let { contact ->
+        AddEditContactDialog(
+            contact = contact,
+            onDismiss = { contactToSaveFromRecents = null },
+            onSave = { updated, saveToDevice ->
+                viewModel.saveContact(updated, saveToDevice)
+                contactToSaveFromRecents = null
+                android.widget.Toast.makeText(
+                    viewModel.getApplication(),
+                    "Saved ${updated.name} to contacts",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+}
+
+@Composable
+fun CallHistoryItem(
+    call: CallRecordEntity,
+    onClick: () -> Unit,
+    onCallClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val timeStr = remember(call.timestamp) {
+        SimpleDateFormat("h:mm a • MMM d", Locale.getDefault()).format(Date(call.timestamp))
+    }
+    val isMissedOrRejected = call.callType == "Missed" || call.callType == "Rejected" || call.callType == "Failed"
+
+    val icon = when (call.callType) {
+        "Incoming" -> Icons.AutoMirrored.Filled.CallReceived
+        "Outgoing" -> Icons.AutoMirrored.Filled.CallMade
+        "Missed" -> Icons.AutoMirrored.Filled.CallMissed
+        "Rejected" -> Icons.Default.CallEnd
+        else -> Icons.Default.Error
+    }
+
+    val iconColor = when (call.callType) {
+        "Incoming" -> Color(0xFF3B82F6)
+        "Outgoing" -> VoiphoneGreen
+        "Missed", "Rejected", "Failed" -> VoiphoneCallRed
+        else -> Color.Gray
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .testTag("call_history_item_${call.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(iconColor.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = call.callType,
+                        tint = iconColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = call.callerName.ifBlank { call.callerNumber },
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isMissedOrRejected) VoiphoneCallRed else MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = timeStr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text("•", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = call.codec,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VoiphoneGreen,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onCallClick,
+                modifier = Modifier.testTag("call_back_button_${call.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Call,
+                    contentDescription = "Call",
+                    tint = VoiphoneGreen
+                )
+            }
+        }
+    }
+}

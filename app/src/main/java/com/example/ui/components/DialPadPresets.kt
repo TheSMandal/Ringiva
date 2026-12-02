@@ -1,0 +1,168 @@
+package com.example.ui.components
+
+import com.example.data.preferences.DialPadConfig
+
+object DialPadPresets {
+    val presets = listOf(
+        DialPadConfig(
+            preset = "Voiphone Premium",
+            buttonSizeDp = 72,
+            spacingDp = 14,
+            cornerRadiusDp = 36,
+            numberFontSizeSp = 28,
+            letterFontSizeSp = 11,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "Modern",
+            buttonSizeDp = 70,
+            spacingDp = 12,
+            cornerRadiusDp = 20,
+            numberFontSizeSp = 26,
+            letterFontSizeSp = 10,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "Minimal",
+            buttonSizeDp = 64,
+            spacingDp = 16,
+            cornerRadiusDp = 32,
+            numberFontSizeSp = 24,
+            letterFontSizeSp = 9,
+            isBold = false,
+            backgroundStyle = "Flat",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "Glass Morphism",
+            buttonSizeDp = 72,
+            spacingDp = 14,
+            cornerRadiusDp = 24,
+            numberFontSizeSp = 28,
+            letterFontSizeSp = 11,
+            isBold = true,
+            backgroundStyle = "Glass",
+            transparencyAlpha = 0.85f,
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "AMOLED Pitch Black",
+            buttonSizeDp = 74,
+            spacingDp = 12,
+            cornerRadiusDp = 37,
+            numberFontSizeSp = 30,
+            letterFontSizeSp = 11,
+            isBold = true,
+            backgroundStyle = "Outlined",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "Large Accessible",
+            buttonSizeDp = 80,
+            spacingDp = 10,
+            cornerRadiusDp = 40,
+            numberFontSizeSp = 34,
+            letterFontSizeSp = 13,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Spacious"
+        ),
+        DialPadConfig(
+            preset = "Compact Speed",
+            buttonSizeDp = 60,
+            spacingDp = 8,
+            cornerRadiusDp = 16,
+            numberFontSizeSp = 22,
+            letterFontSizeSp = 9,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Compact"
+        ),
+        DialPadConfig(
+            preset = "Rounded Classic",
+            buttonSizeDp = 72,
+            spacingDp = 14,
+            cornerRadiusDp = 36,
+            numberFontSizeSp = 28,
+            letterFontSizeSp = 11,
+            isBold = false,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "Enterprise Professional",
+            buttonSizeDp = 68,
+            spacingDp = 12,
+            cornerRadiusDp = 12,
+            numberFontSizeSp = 26,
+            letterFontSizeSp = 10,
+            isBold = true,
+            backgroundStyle = "Outlined",
+            density = "Comfortable"
+        ),
+        // Original Manufacturer-Inspired Presets
+        DialPadConfig(
+            preset = "Vivo-Inspired Flow",
+            buttonSizeDp = 72,
+            spacingDp = 14,
+            cornerRadiusDp = 28,
+            numberFontSizeSp = 27,
+            letterFontSizeSp = 11,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "OPPO-Inspired Vibrant",
+            buttonSizeDp = 70,
+            spacingDp = 16,
+            cornerRadiusDp = 22,
+            numberFontSizeSp = 28,
+            letterFontSizeSp = 10,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "OnePlus-Inspired Clean",
+            buttonSizeDp = 74,
+            spacingDp = 12,
+            cornerRadiusDp = 37,
+            numberFontSizeSp = 29,
+            letterFontSizeSp = 11,
+            isBold = true,
+            backgroundStyle = "Filled",
+            density = "Comfortable"
+        ),
+        DialPadConfig(
+            preset = "iOS-Inspired Pill",
+            buttonSizeDp = 72,
+            spacingDp = 18,
+            cornerRadiusDp = 36,
+            numberFontSizeSp = 30,
+            letterFontSizeSp = 11,
+            isBold = false,
+            backgroundStyle = "Filled",
+            density = "Spacious"
+        ),
+        DialPadConfig(
+            preset = "Nothing-Inspired Glyph",
+            buttonSizeDp = 70,
+            spacingDp = 12,
+            cornerRadiusDp = 8,
+            numberFontSizeSp = 26,
+            letterFontSizeSp = 10,
+            isBold = true,
+            backgroundStyle = "Glyph",
+            density = "Comfortable"
+        )
+    )
+
+    fun getByName(name: String): DialPadConfig {
+        return presets.find { it.preset.equals(name, ignoreCase = true) } ?: presets[0]
+    }
+}

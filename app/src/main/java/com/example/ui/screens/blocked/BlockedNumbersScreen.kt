@@ -1,0 +1,187 @@
+package com.example.ui.screens.blocked
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.entity.BlockedNumberEntity
+import com.example.ui.components.VoiphoneLogo
+import com.example.ui.theme.VoiphoneCallRed
+import com.example.ui.theme.VoiphoneGreen
+import com.example.ui.viewmodel.VoiphoneViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BlockedNumbersScreen(
+    viewModel: VoiphoneViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val blockedList by viewModel.blockedNumbers.collectAsState()
+    var showAddDialog by remember { mutableStateOf(false) }
+    var inputPattern by remember { mutableStateOf("") }
+    var inputLabel by remember { mutableStateOf("") }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Blocked Numbers & URIs", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showAddDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = "Add Block Rule", tint = VoiphoneGreen)
+                    }
+                }
+            )
+        },
+        modifier = modifier.fillMaxSize()
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+        ) {
+            if (blockedList.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        VoiphoneLogo(size = 64.dp)
+                        Text(
+                            text = "No Blocked Callers",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Block unwanted phone numbers, SIP URIs, prefixes, or anonymous calls.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { showAddDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = VoiphoneGreen)
+                        ) {
+                            Text("Add Block Rule")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(blockedList, key = { it.id }) { item ->
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Block,
+                                        contentDescription = null,
+                                        tint = VoiphoneCallRed
+                                    )
+                                    Column {
+                                        Text(
+                                            text = item.pattern,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp
+                                        )
+                                        Text(
+                                            text = "${item.blockType} • ${item.label}",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                IconButton(onClick = { viewModel.unblock(item) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Unblock")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Block Number or SIP URI", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = inputPattern,
+                        onValueChange = { inputPattern = it },
+                        label = { Text("Number / SIP URI / Prefix") },
+                        placeholder = { Text("e.g. +1800... or spam@domain.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = inputLabel,
+                        onValueChange = { inputLabel = it },
+                        label = { Text("Label / Reason (Optional)") },
+                        placeholder = { Text("e.g. Telemarketer") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (inputPattern.isNotBlank()) {
+                            viewModel.blockNumber(inputPattern, inputLabel.ifBlank { "Blocked" })
+                            inputPattern = ""
+                            inputLabel = ""
+                            showAddDialog = false
+                        }
+                    },
+                    enabled = inputPattern.isNotBlank()
+                ) {
+                    Text("Block")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
