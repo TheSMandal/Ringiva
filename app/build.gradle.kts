@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "app.netlify.ringiva"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.voiphone.kxmpzq"
+    applicationId = "app.netlify.ringiva"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "1.1.12"
+    versionCode = 15
+    versionName = "1.1.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

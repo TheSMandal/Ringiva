@@ -1,0 +1,190 @@
+package app.netlify.ringiva.sip
+
+import android.content.Context
+import android.util.Log
+import app.netlify.ringiva.data.RingivaDatabase
+import app.netlify.ringiva.data.entity.CallRecordingEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.pjsip.pjsua2.AudioMedia
+import org.pjsip.pjsua2.AudioMediaRecorder
+import org.pjsip.pjsua2.pjmedia_type
+import org.pjsip.pjsua2.pjsua_call_media_status
+import java.io.File
+import java.util.UUID
+
+object RecordingManager {
+    private const val TAG = "RecordingManager"
+    private var currentRecorder: AudioMediaRecorder? = null
+    private var currentRecordingFile: File? = null
+    private var recordingStartTimeMs: Long = 0L
+    private var recordingCallId: String = ""
+    private var recordingRemoteNumber: String = ""
+    private var recordingRemoteName: String = ""
+    // The call audio currently feeding the recorder (kept so stop can
+    // disconnect it before the recorder is deleted).
+    private var attachedCallAudio: AudioMedia? = null
+    private var attachedCaptureMedia: AudioMedia? = null
+
+    fun isRecordingActive(): Boolean = currentRecorder != null
+
+    /**
+     * Connects live call audio to the recorder. Call this when the
+     * media bridge is (re)built AND when recording starts mid-call.
+     * Both directions are recorded: the remote side (call audio) and
+     * the local microphone (capture device) both transmit into the
+     * recorder, so the WAV holds the whole conversation, not one side.
+     *
+     * This is the fix for "recording does not work": startRecording
+     * only created the file — NOTHING ever transmitted audio into it,
+     * so every recording was silent (a header-only WAV). Idempotent:
+     * attaching the same pair twice is a no-op.
+     */
+    fun attachCallAudio(callAudio: AudioMedia, captureMedia: AudioMedia) {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            if (attachedCallAudio === callAudio && attachedCaptureMedia === captureMedia) return
+            try {
+                callAudio.startTransmit(recorder)
+                captureMedia.startTransmit(recorder)
+                attachedCallAudio = callAudio
+                attachedCaptureMedia = captureMedia
+                Log.i(TAG, "Recorder attached to call audio (both directions)")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to attach recorder to call audio: ${e.message}", e)
+            }
+        }
+    }
+
+    /** Disconnects the call audio from the recorder (before it is deleted). */
+    fun detachCallAudio() {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            try { attachedCallAudio?.stopTransmit(recorder) } catch (_: Throwable) {}
+            try { attachedCaptureMedia?.stopTransmit(recorder) } catch (_: Throwable) {}
+            attachedCallAudio = null
+            attachedCaptureMedia = null
+        }
+    }
+
+    /**
+     * Attaches the recorder to the CURRENT active call — used when the
+     * user taps Record mid-call, after the media bridge was already
+     * built (onCallMediaState will not fire again). Must run on the
+     * PJSIP thread: it reads call media. No-op when there is no active
+     * call or no media yet (the media-state hook attaches then).
+     */
+    fun attachToActiveCall() {
+        val session = SipEngine.activeCall.value ?: return
+        val callIdInt = session.callId.toIntOrNull() ?: return
+        val call = SipEngine.callMap[callIdInt] ?: return
+        val endpoint = SipEngine.endpoint ?: return
+        try {
+            val ci = call.info
+            for (i in 0 until ci.media.size.toInt()) {
+                val mi = ci.media.get(i)
+                if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
+                    mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
+                    val callAudio = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
+                    val capture = endpoint.audDevManager()?.captureDevMedia ?: return
+                    attachCallAudio(callAudio, capture)
+                    return
+                }
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "attachToActiveCall failed: ${e.message}", e)
+        }
+    }
+
+    fun startRecording(
+        context: Context,
+        callId: String,
+        remoteNumber: String,
+        remoteName: String
+    ): AudioMediaRecorder? {
+        synchronized(this) {
+            if (currentRecorder != null) {
+                Log.w(TAG, "Recording already in progress for call $recordingCallId")
+                return currentRecorder
+            }
+
+            try {
+                val dir = File(context.getExternalFilesDir(null), "RingivaRecordings").apply {
+                    if (!exists()) mkdirs()
+                }
+                val filename = "Ringiva_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.wav"
+                val file = File(dir, filename)
+
+                val recorder = AudioMediaRecorder()
+                recorder.createRecorder(file.absolutePath)
+
+                currentRecorder = recorder
+                currentRecordingFile = file
+                recordingStartTimeMs = System.currentTimeMillis()
+                recordingCallId = callId
+                recordingRemoteNumber = remoteNumber
+                recordingRemoteName = remoteName
+
+                Log.i(TAG, "Started PJSIP audio recording to ${file.absolutePath}")
+                return recorder
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to start audio recording: ${e.message}", e)
+                return null
+            }
+        }
+    }
+
+    fun stopRecording(context: Context) {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            val file = currentRecordingFile
+            val startTime = recordingStartTimeMs
+            val durationSec = if (startTime > 0) ((System.currentTimeMillis() - startTime) / 1000).toInt() else 0
+
+            try {
+                // Disconnect the call audio first, then delete the
+                // recorder: deleting while still connected can cut the
+                // WAV header short.
+                detachCallAudio()
+                // AudioMediaRecorder deletion in pjsua2 closes the WAV header and finishes the file
+                recorder.delete()
+                Log.i(TAG, "PJSIP Audio recorder deleted and finalized")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Error stopping recorder: ${e.message}", e)
+            } finally {
+                currentRecorder = null
+                currentRecordingFile = null
+                recordingStartTimeMs = 0L
+            }
+
+            if (file != null && file.exists() && file.length() > 0) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val db = RingivaDatabase.getInstance(context)
+                        // Sweep (Fix 4): never store a raw SIP URI as
+                        // the caller name — a URI or a duplicate of the
+                        // number becomes the formatted +91 number.
+                        val cleanName = app.netlify.ringiva.data.SipUriUtils.historyStoreName(
+                            recordingRemoteName, recordingRemoteNumber, null
+                        )
+                        val entity = CallRecordingEntity(
+                            callerName = cleanName.ifBlank { recordingRemoteNumber },
+                            callerNumber = recordingRemoteNumber,
+                            filePath = file.absolutePath,
+                            durationMs = (System.currentTimeMillis() - startTime).coerceAtLeast(0L),
+                            timestamp = startTime,
+                            direction = "Call",
+                            sipAccount = "Ringiva SIP",
+                            fileSize = file.length()
+                        )
+                        db.callRecordingDao().insertRecording(entity)
+                        Log.i(TAG, "Saved recording record to database: ${file.name} ($durationSec s)")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to insert recording entity: ${e.message}", e)
+                    }
+                }
+            }
+        }
+    }
+}

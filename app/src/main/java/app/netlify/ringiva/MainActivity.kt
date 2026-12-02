@@ -1,0 +1,578 @@
+package app.netlify.ringiva
+
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.netlify.ringiva.data.entity.SipAccountEntity
+import app.netlify.ringiva.ui.components.VivoContactsIcon
+import app.netlify.ringiva.ui.components.VivoDialIcon
+import app.netlify.ringiva.ui.components.VivoFavIcon
+import app.netlify.ringiva.ui.components.RingivaTopBar
+import app.netlify.ringiva.ui.navigation.NavScreen
+import app.netlify.ringiva.ui.screens.about.AboutScreen
+import app.netlify.ringiva.ui.screens.accounts.AddEditAccountScreen
+import app.netlify.ringiva.ui.screens.accounts.SipAccountsScreen
+import app.netlify.ringiva.ui.screens.blocked.BlockedNumbersScreen
+import app.netlify.ringiva.ui.screens.call.ActiveCallScreen
+import app.netlify.ringiva.ui.screens.call.IncomingCallScreen
+import app.netlify.ringiva.ui.screens.contacts.ContactsScreen
+import app.netlify.ringiva.ui.screens.customize.DialPadCustomizerScreen
+import app.netlify.ringiva.ui.screens.diagnostics.NetworkDiagnosticsScreen
+import app.netlify.ringiva.ui.screens.diagnostics.SipDiagnosticsScreen
+import app.netlify.ringiva.ui.screens.dnd.DndSettingsScreen
+import app.netlify.ringiva.ui.screens.favorites.FavoritesScreen
+import app.netlify.ringiva.ui.screens.keypad.KeypadScreen
+import app.netlify.ringiva.ui.screens.permissions.ReliableIncomingCenterScreen
+import app.netlify.ringiva.ui.screens.recordings.RecordingsScreen
+import app.netlify.ringiva.ui.screens.settings.AudioQualityScreen
+import app.netlify.ringiva.ui.screens.settings.CodecsSettingsScreen
+import app.netlify.ringiva.ui.screens.settings.CountryDialingSettingsScreen
+import app.netlify.ringiva.ui.screens.settings.RingtoneSettingsScreen
+import app.netlify.ringiva.ui.screens.settings.SettingsScreen
+import app.netlify.ringiva.ui.theme.VivoCallGreen
+import app.netlify.ringiva.ui.theme.VivoNavInactiveDark
+import app.netlify.ringiva.ui.theme.VivoNavInactiveLight
+import app.netlify.ringiva.ui.theme.RingivaTheme
+import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
+
+class MainActivity : ComponentActivity() {
+
+    companion object {
+        /**
+         * Set on the intent that opens the app for an incoming call
+         * (the full-screen intent from VoipCallService, and the
+         * answer action). MainActivity turns the screen on and shows
+         * over the lock screen only for these launches — never for a
+         * normal app open.
+         */
+        const val EXTRA_INCOMING_CALL = "from_incoming_call"
+    }
+
+    private val viewModel: RingivaViewModel by viewModels()
+
+    // M8: pending sip: target from an external intent (ACTION_DIAL /
+    // ACTION_VIEW). Held as state so onNewIntent (singleTask) can prefill
+    // the keypad without changing the screen or adding any UI.
+    private var pendingSipTarget by mutableStateOf<String?>(null)
+
+    /**
+     * Incoming-call launch: wake the screen and show over the lock
+     * screen, like a native SIM call. A full-screen intent alone does
+     * NOT do this — without these flags the activity is created
+     * behind the keyguard and the user only sees a notification.
+     */
+    private fun applyIncomingCallWindowFlags(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_INCOMING_CALL, false) != true) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Drops the incoming-call window flags once no call is on screen. */
+    private fun clearIncomingCallWindowFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(false)
+            setTurnScreenOn(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIncomingCallWindowFlags(intent)
+        extractSipTarget(intent)?.let { pendingSipTarget = it }
+    }
+
+    /**
+     * M8: extracts the destination from a sip:/sips: intent. Returns the
+     * address without the scheme, e.g. "alice@example.com" or
+     * "+919775663225@10.22.254.2", so the existing keypad/call flow dials
+     * exactly that destination. Null when the intent carries no sip: data.
+     */
+    private fun extractSipTarget(intent: Intent?): String? {
+        val uri = intent?.data ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "sip" && scheme != "sips") return null
+        val target = uri.schemeSpecificPart
+            ?.substringBefore(";")
+            ?.substringBefore("?")
+            ?.trim()
+            .orEmpty()
+        return target.ifBlank { null }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        applyIncomingCallWindowFlags(intent)
+
+        // M8: a sip: link that launched the app prefills the keypad.
+        pendingSipTarget = extractSipTarget(intent)
+
+        val permissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { permsResult ->
+            if (permsResult[android.Manifest.permission.READ_CONTACTS] == true) {
+                viewModel.syncDeviceContacts()
+            }
+        }
+
+        val perms = mutableListOf(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.READ_CONTACTS
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permissionLauncher.launch(perms.toTypedArray())
+
+        setContent {
+            val themeConfig by viewModel.themeConfig.collectAsState()
+            val activeCall by viewModel.activeCall.collectAsState()
+            val incomingCall by viewModel.incomingCall.collectAsState()
+            val activeAccount by viewModel.activeAccount.collectAsState()
+
+            // Once no call is on screen, drop the lock-screen flags
+            // set for the incoming-call launch, so a later normal
+            // use of the app never shows over the lock screen.
+            LaunchedEffect(incomingCall, activeCall) {
+                if (incomingCall == null && activeCall == null) {
+                    clearIncomingCallWindowFlags()
+                }
+            }
+
+            // Real back stack (v1.1.10): Back used to jump straight to
+            // Dial from any screen — a single currentScreen var with
+            // no history, and both BackHandlers set Dial. Now every
+            // navigation pushes, system Back / top-bar Back pops, and
+            // Dial is the root: Back there exits the app as before.
+            // Bottom-nav tab switches reset the stack to [Dial, tab],
+            // so Back from any main tab lands on Dial.
+            var backStack by remember { mutableStateOf(listOf<NavScreen>(NavScreen.Dial)) }
+            val currentScreen: NavScreen = backStack.last()
+            fun navigateTo(screen: NavScreen) {
+                if (screen != backStack.last()) backStack = backStack + screen
+            }
+            fun goBack() {
+                if (backStack.size > 1) backStack = backStack.dropLast(1)
+            }
+            fun resetToTab(tab: NavScreen) {
+                backStack = if (tab == NavScreen.Dial) listOf(NavScreen.Dial)
+                else listOf(NavScreen.Dial, tab)
+            }
+            var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }
+            // In-call Contacts: the Contacts button on the call screen
+            // opens the contact list over the call (the call keeps
+            // running); the banner returns to the call screen.
+            var showContactsDuringCall by remember { mutableStateOf(false) }
+            LaunchedEffect(activeCall) {
+                if (activeCall == null) showContactsDuringCall = false
+            }
+
+            // M8: sip: link handling — prefill the keypad with the existing
+            // keypad state and show the Dial tab. No auto-dial and no new
+            // UI: the user taps Call as usual.
+            val sipTarget = pendingSipTarget
+            LaunchedEffect(sipTarget) {
+                if (sipTarget != null) {
+                    viewModel.setEnteredNumber(sipTarget)
+                    backStack = listOf(NavScreen.Dial)
+                    pendingSipTarget = null
+                }
+            }
+
+            val isMainTab = currentScreen in listOf(
+                NavScreen.Dial,
+                NavScreen.Contacts,
+                NavScreen.Favorites,
+                NavScreen.Settings,
+                NavScreen.Keypad,
+                NavScreen.Recents
+            )
+
+            // Back stack management: system Back pops the stack; at
+            // the Dial root the handler is disabled, so Back exits
+            // the app as before. During a call Back never dismisses
+            // the call screen; on the in-call Contacts overlay it
+            // returns to the call (the banner does the same on tap).
+            if (incomingCall == null && activeCall == null) {
+                BackHandler(enabled = backStack.size > 1) { goBack() }
+            } else if (showContactsDuringCall) {
+                BackHandler { showContactsDuringCall = false }
+            } else {
+                BackHandler { /* consume: Back never dismisses a call screen */ }
+            }
+
+            RingivaTheme(themeMode = themeConfig.themeMode) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    // 1. If there is an active incoming call, display full-screen Incoming Call UI
+                    if (incomingCall != null) {
+                        IncomingCallScreen(
+                            session = incomingCall!!,
+                            viewModel = viewModel
+                        )
+                    }
+                    // 2. Else if there is an active connected/dialing call, display full-screen Active Call UI
+                    else if (activeCall != null) {
+                        if (showContactsDuringCall) {
+                            // Contacts over the call: a banner on top
+                            // returns to the call screen; the call
+                            // itself keeps running underneath.
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showContactsDuringCall = false }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = null,
+                                            tint = Color.White
+                                        )
+                                        Text(
+                                            text = "In call — tap to return to the call",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                ContactsScreen(
+                                    viewModel = viewModel,
+                                    inCallMode = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            ActiveCallScreen(
+                                session = activeCall!!,
+                                viewModel = viewModel,
+                                onOpenContacts = { showContactsDuringCall = true }
+                            )
+                        }
+                    }
+                    // 3. Normal App Navigation
+                    else {
+                        val isDialTab = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
+                        Scaffold(
+                            topBar = {
+                                if (isMainTab) {
+                                    RingivaTopBar(
+                                        currentAccount = activeAccount,
+                                        onAccountClick = { navigateTo(NavScreen.SipAccounts) },
+                                        onReliableCenterClick = { navigateTo(NavScreen.ReliableIncomingCenter) },
+                                        onSettingsClick = { navigateTo(NavScreen.Settings) }
+                                    )
+                                }
+                            },
+                            bottomBar = {
+                                if (isMainTab) {
+                                    RingivaBottomNav(
+                                        currentScreen = currentScreen,
+                                        onSelectTab = { resetToTab(it) }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        ) { paddingValues ->
+                            // Flat Vivo navbar: no floating dock, so the
+                            // Scaffold content padding is all the clearance
+                            // there is (no extra bottom padding).
+                            Box(modifier = Modifier.padding(paddingValues)) {
+                                when (currentScreen) {
+                                    // 4 Main Tabs
+                                    is NavScreen.Dial, is NavScreen.Keypad, is NavScreen.Recents -> KeypadScreen(
+                                        viewModel = viewModel,
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToCustomizer = { navigateTo(NavScreen.DialPadCustomizer) }
+                                    )
+                                    is NavScreen.Contacts -> ContactsScreen(viewModel = viewModel)
+                                    is NavScreen.Favorites -> FavoritesScreen(
+                                        viewModel = viewModel,
+                                        onNavigateToContacts = { navigateTo(NavScreen.Contacts) }
+                                    )
+                                    is NavScreen.Settings -> SettingsScreen(
+                                        viewModel = viewModel,
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToDialPadCustomizer = { navigateTo(NavScreen.DialPadCustomizer) },
+                                        onNavigateToCallerIdCustomizer = { navigateTo(NavScreen.CallerIdCustomizer) },
+                                        onNavigateToSipDiagnostics = { navigateTo(NavScreen.SipDiagnostics) },
+                                        onNavigateToNetworkDiagnostics = { navigateTo(NavScreen.NetworkDiagnostics) },
+                                        onNavigateToReliableIncoming = { navigateTo(NavScreen.ReliableIncomingCenter) },
+                                        onNavigateToRecordings = { navigateTo(NavScreen.CallRecordings) },
+                                        onNavigateToBlocked = { navigateTo(NavScreen.BlockedNumbers) },
+                                        onNavigateToDnd = { navigateTo(NavScreen.DndSettings) },
+                                        onNavigateToAudioQuality = { navigateTo(NavScreen.AudioQualitySettings) },
+                                        onNavigateToRingtone = { navigateTo(NavScreen.RingtoneSettings) },
+                                        onNavigateToCodecs = { navigateTo(NavScreen.CodecsSettings) },
+                                        onNavigateToCountryDialing = { navigateTo(NavScreen.CountryDialingSettings) },
+                                        onNavigateToAbout = { navigateTo(NavScreen.About) }
+                                    )
+
+                                    // Sub-screens
+                                    is NavScreen.SipAccounts -> SipAccountsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() },
+                                        onAddNewAccount = {
+                                            accountToEdit = null
+                                            navigateTo(NavScreen.AddEditAccount)
+                                        },
+                                        onEditAccount = { acc ->
+                                            accountToEdit = acc
+                                            navigateTo(NavScreen.AddEditAccount)
+                                        }
+                                    )
+                                    is NavScreen.AddEditAccount -> AddEditAccountScreen(
+                                        accountToEdit = accountToEdit,
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.DialPadCustomizer -> DialPadCustomizerScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.CallerIdCustomizer -> app.netlify.ringiva.ui.screens.customize.CallScreenStudioScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.SipDiagnostics -> SipDiagnosticsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.NetworkDiagnostics -> NetworkDiagnosticsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.ReliableIncomingCenter -> ReliableIncomingCenterScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    // m2: these routes previously fell into
+                                    // else -> KeypadScreen. They are the
+                                    // Reliable Incoming Center's territory
+                                    // (permissions + battery/background), so
+                                    // route them there — logic-only routing,
+                                    // no new UI.
+                                    is NavScreen.PermissionsCenter, is NavScreen.BatteryBackgroundCenter -> ReliableIncomingCenterScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.CallRecordings -> RecordingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.BlockedNumbers -> BlockedNumbersScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.DndSettings -> DndSettingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.AudioQualitySettings -> AudioQualityScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.RingtoneSettings -> RingtoneSettingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.CodecsSettings -> CodecsSettingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.CountryDialingSettings -> CountryDialingSettingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.About -> AboutScreen(
+                                        onBack = { goBack() }
+                                    )
+                                    else -> KeypadScreen(
+                                        viewModel = viewModel,
+                                        onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
+                                        onNavigateToCustomizer = { navigateTo(NavScreen.DialPadCustomizer) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Re-register the Telecom phone account whenever the app comes to
+    // the foreground (Fix 3): the account can go missing if the system
+    // drops it, and SIP "Registered" alone does not bring it back.
+    // Cheap no-op when it is already registered and enabled.
+    override fun onResume() {
+        super.onResume()
+        try {
+            if (!app.netlify.ringiva.telecom.TelecomManagerHelper.isPhoneAccountRegistered(this)) {
+                app.netlify.ringiva.telecom.TelecomManagerHelper.registerPhoneAccount(this)
+            }
+        } catch (_: Throwable) {}
+    }
+}
+
+/**
+ * Vivo stock flat bottom bar (v15): pinned to the bottom edge, 64dp tall,
+ * NO top divider, NO margins, NO floating pill, ONLY 3 tabs
+ * (Dial / Contacts / Favourites). Active tab: green #41C364 icon + label;
+ * inactive: measured Vivo grey. Icons are the traced Vivo shapes
+ * (VivoIcons.kt) — the v15 redraws were proven wrong and are not used.
+ * When the current screen is Settings, NO tab is highlighted.
+ * Sizes preserve the traced icons' aspect: Dial 19x19, Contacts 24x20,
+ * Favourites 22x22 (the v15 spec's 19x18 / 24x18 / 22x20 would squash
+ * the true Vivo shapes ~10% vertically).
+ */
+@Composable
+fun RingivaBottomNav(
+    currentScreen: NavScreen,
+    onSelectTab: (NavScreen) -> Unit
+) {
+    // The theme mode is not passed in here (signature kept), so detect
+    // dark mode from the background luminance.
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val inactiveColor = if (isDarkTheme) VivoNavInactiveDark else VivoNavInactiveLight
+
+    val isDialSelected = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
+    val isContactsSelected = currentScreen == NavScreen.Contacts
+    val isFavSelected = currentScreen == NavScreen.Favorites
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .background(MaterialTheme.colorScheme.surface),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        VivoNavTab(
+            selected = isDialSelected,
+            icon = VivoDialIcon,
+            iconWidth = 19.dp,
+            iconHeight = 19.dp,
+            label = "Dial",
+            contentDescription = "Dial",
+            testTag = "nav_dial",
+            selectedColor = VivoCallGreen,
+            inactiveColor = inactiveColor,
+            onClick = { onSelectTab(NavScreen.Dial) }
+        )
+        VivoNavTab(
+            selected = isContactsSelected,
+            icon = VivoContactsIcon,
+            iconWidth = 24.dp,
+            iconHeight = 20.dp,
+            label = "Contacts",
+            contentDescription = "Contacts",
+            testTag = "nav_contacts",
+            selectedColor = VivoCallGreen,
+            inactiveColor = inactiveColor,
+            onClick = { onSelectTab(NavScreen.Contacts) }
+        )
+        VivoNavTab(
+            selected = isFavSelected,
+            icon = VivoFavIcon,
+            iconWidth = 22.dp,
+            iconHeight = 22.dp,
+            label = "Favourites",
+            contentDescription = "Favourites",
+            testTag = "nav_favorites",
+            selectedColor = VivoCallGreen,
+            inactiveColor = inactiveColor,
+            onClick = { onSelectTab(NavScreen.Favorites) }
+        )
+    }
+}
+
+@Composable
+private fun RowScope.VivoNavTab(
+    selected: Boolean,
+    icon: ImageVector,
+    iconWidth: androidx.compose.ui.unit.Dp,
+    iconHeight: androidx.compose.ui.unit.Dp,
+    label: String,
+    contentDescription: String,
+    testTag: String,
+    selectedColor: Color,
+    inactiveColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val color = if (selected) selectedColor else inactiveColor
+    Box(
+        modifier = modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .clickable { onClick() }
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = color,
+                modifier = Modifier.size(width = iconWidth, height = iconHeight)
+            )
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = color
+            )
+        }
+    }
+}

@@ -1,5 +1,5 @@
 {
-  "name": "Voiphone",
+  "name": "Ringiva",
   "description": "Premium modern SIP/VoIP calling app by Samim Mandal with customizable dialer, multiple SIP accounts, call recording, and diagnostics.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

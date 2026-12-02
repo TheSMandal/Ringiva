@@ -1,0 +1,672 @@
+package app.netlify.ringiva.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.netlify.ringiva.audio.AudioProcessingManager
+import app.netlify.ringiva.audio.AudioRouteManager
+import app.netlify.ringiva.audio.RingtonePlayer
+import app.netlify.ringiva.data.DialSearch
+import app.netlify.ringiva.data.RingivaDatabase
+import app.netlify.ringiva.data.entity.*
+import app.netlify.ringiva.data.preferences.*
+import app.netlify.ringiva.data.security.KeystoreHelper
+import app.netlify.ringiva.service.VoipCallService
+import app.netlify.ringiva.sip.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class RingivaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = RingivaDatabase.getInstance(application)
+    val preferences = RingivaPreferences(application)
+    val sipEngine = SipEngine.getInstance(application)
+    val audioProcessing = AudioProcessingManager(application, preferences)
+    val audioRoute = AudioRouteManager(application)
+    private val ringtonePlayer = RingtonePlayer(application)
+
+    // Data Flows
+    val accounts = db.sipAccountDao().getAllAccountsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val activeAccount = accounts.map { list ->
+        list.find { it.isDefault } ?: list.firstOrNull()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val contacts = db.contactDao().getAllContactsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val favorites = db.contactDao().getFavoritesFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val callHistory = db.callRecordDao().getAllCallsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val recordings = db.callRecordingDao().getAllRecordingsFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val blockedNumbers = db.blockedNumberDao().getAllBlockedFlow().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Active & Incoming Calls
+    val activeCall = sipEngine.activeCall
+    val incomingCall = sipEngine.incomingCall
+
+    // Preferences Flows
+    val dialPadConfig = preferences.dialPadConfig
+    val callerIdConfig = preferences.callerIdConfig
+    val callScreenConfig = preferences.callScreenConfig
+    val dndConfig = preferences.dndConfig
+    val recordingConfig = preferences.recordingConfig
+    val themeConfig = preferences.themeConfig
+    val selectedCountry = preferences.selectedCountry
+
+    val callerIdResolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(application)
+
+    // Codecs — the list is the codecs the PJSIP engine actually reports
+    // (SipEngine.getEngineCodecs), not the static catalogue. The static list
+    // below is only the pre-engine placeholder, with the persisted
+    // disabled state applied.
+    private val _codecs = MutableStateFlow(
+        CodecRegistry.getDefaultCodecs().map {
+            it.copy(isEnabled = !preferences.getDisabledCodecIds().contains(it.id))
+        }
+    )
+    val codecs: StateFlow<List<SipCodec>> = _codecs.asStateFlow()
+
+    /** Re-reads the codec list from the engine (drops any toggle the engine cannot apply). */
+    fun refreshCodecsFromEngine() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val real = try { sipEngine.getEngineCodecs() } catch (_: Throwable) { null }
+            if (real != null) _codecs.value = real
+        }
+    }
+
+    // Keypad Input
+    private val _enteredNumber = MutableStateFlow("")
+    val enteredNumber: StateFlow<String> = _enteredNumber.asStateFlow()
+
+    // Fast background debounced contact matching for dialpad using CallerIdResolver
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val matchingContacts: StateFlow<List<ContactEntity>> = combine(
+        _enteredNumber.debounce(100),
+        contacts
+    ) { query, _ ->
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            callerIdResolver.findMatchesForDialpad(query, 4)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Vivo-style live search (v1.1.12): while digits are typed on the
+    // dial pad, matches from contacts + call history appear above the
+    // keypad. Same 100ms debounce as matchingContacts; the list is
+    // empty while the dial field is empty, so the normal recents show.
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val liveDialSearch: StateFlow<List<DialSearch.Result>> = combine(
+        _enteredNumber.debounce(100),
+        contacts,
+        callHistory
+    ) { query, contactsList, history ->
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            DialSearch.findMatches(query, contactsList, history)
+        }
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    // Test Registration State
+    private val _testReport = MutableStateFlow<TestRegistrationReport?>(null)
+    val testReport: StateFlow<TestRegistrationReport?> = _testReport.asStateFlow()
+
+    private val _isTestingRegistration = MutableStateFlow(false)
+    val isTestingRegistration: StateFlow<Boolean> = _isTestingRegistration.asStateFlow()
+
+    private val _isSyncingContacts = MutableStateFlow(false)
+    val isSyncingContacts: StateFlow<Boolean> = _isSyncingContacts.asStateFlow()
+
+    // Keep track of recorded call IDs to prevent duplicate CallRecord insertions
+    private val recordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // Bug 2: guards against double-tap. With the engine call now async
+    // (below), two rapid taps would otherwise fire two INVITEs — DialDuo
+    // blocks exactly this in makeCallOnThread ("two INVITEs for the same
+    // destination get fired and the failed second one tears the first
+    // call's session/UI down"). Set and cleared only on the main thread,
+    // so UI taps are serialised exactly as the old blocking call did.
+    private var placingCall = false
+
+    init {
+        // Keep in-memory caller ID resolver cache synced with database
+        viewModelScope.launch {
+            contacts.collect { list ->
+                callerIdResolver.updateCache(list)
+            }
+        }
+
+        // One-time v1.1.9 migration: clear the auto-favourites that
+        // came from the phone's STARRED sync (Fix 2). Runs once, before
+        // any sync can re-add anything — and the fixed sync never sets
+        // isFavorite from STARRED again, so Favourites stays EMPTY
+        // until the user stars someone inside Ringiva.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (!preferences.isFavoriteAutoMigrationDone()) {
+                    db.contactDao().clearAllFavorites()
+                    preferences.markFavoriteAutoMigrationDone()
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // Re-register the Telecom phone account when SIP registration
+        // comes up (Fix 3): SIP "Registered" and the Telecom account
+        // are two different things, and the account must exist for
+        // incoming calls to be routed to the app.
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastRegisteredFor: Long? = null
+            activeAccount.collect { acc ->
+                val key = if (acc?.status == "Registered") acc.id else null
+                if (key != null && key != lastRegisteredFor) {
+                    lastRegisteredFor = key
+                    try {
+                        val ctx = getApplication<Application>().applicationContext
+                        if (!app.netlify.ringiva.telecom.TelecomManagerHelper.isPhoneAccountRegistered(ctx)) {
+                            app.netlify.ringiva.telecom.TelecomManagerHelper.registerPhoneAccount(ctx)
+                        }
+                    } catch (_: Throwable) {}
+                } else if (key == null) {
+                    lastRegisteredFor = null
+                }
+            }
+        }
+
+        // Auto-sync phone address book if permission is granted
+        if (app.netlify.ringiva.data.DeviceContactsHelper.hasContactsPermission(application)) {
+            syncDeviceContacts()
+        }
+
+        // The PJSIP endpoint starts asynchronously: retry a few times so the
+        // Codecs screen shows the codecs the engine really reports. Until
+        // then the static list (with persisted toggles) stays as placeholder.
+        viewModelScope.launch(Dispatchers.IO) {
+            repeat(4) { attempt ->
+                delay(if (attempt == 0) 1000L else 3000L)
+                val real = try { sipEngine.getEngineCodecs() } catch (_: Throwable) { null }
+                if (real != null) {
+                    _codecs.value = real
+                    return@launch
+                }
+            }
+        }
+    }
+
+    // Keypad Actions
+    fun appendDigit(digit: Char) {
+        _enteredNumber.value += digit
+    }
+
+    fun appendPlus() {
+        if (_enteredNumber.value.isEmpty()) {
+            _enteredNumber.value = "+"
+        } else {
+            _enteredNumber.value += "+"
+        }
+    }
+
+    fun deleteDigit() {
+        if (_enteredNumber.value.isNotEmpty()) {
+            _enteredNumber.value = _enteredNumber.value.dropLast(1)
+        }
+    }
+
+    fun clearNumber() {
+        _enteredNumber.value = ""
+    }
+
+    fun setEnteredNumber(number: String) {
+        _enteredNumber.value = number
+    }
+
+    // Calling Actions
+    fun selectCountry(country: CountryDialingInfo) {
+        preferences.updateSelectedCountry(country)
+    }
+
+    fun resetDefaultCountry() {
+        preferences.resetToDefaultCountry()
+    }
+
+    fun makeCall(numberOrUri: String = _enteredNumber.value, name: String = "") {
+        val trimmedInput = numberOrUri.trim()
+        if (trimmedInput.isBlank()) {
+            // Check if there is a previous call in history to redial (standard Android dialer behavior)
+            val lastCall = callHistory.value.firstOrNull { it.callerNumber.isNotBlank() }
+            if (lastCall != null && _enteredNumber.value.isBlank()) {
+                _enteredNumber.value = lastCall.callerNumber
+                SipLogger.log("RingivaViewModel", "[UI-CALL-REDIAL] Auto-filled last call number: '${lastCall.callerNumber}'", false)
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "Redial: ${lastCall.callerNumber}",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            SipLogger.log("RingivaViewModel", "[UI-CALL-INIT] MakeCall ignored: no number entered", false)
+            android.widget.Toast.makeText(
+                getApplication(),
+                "Please enter a number or SIP URI to call",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        SipLogger.log("RingivaViewModel", "[UI-CALL-INIT] User triggered makeCall with input='$trimmedInput', name='$name'")
+        val currentAcc = activeAccount.value
+
+        // Check microphone permission before calling
+        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+            getApplication(),
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        SipLogger.log("RingivaViewModel", "[UI-CALL-PERM] RECORD_AUDIO permission granted=$hasMic, activeAccount=${currentAcc?.accountName ?: "NONE"}")
+
+        if (!hasMic) {
+            android.widget.Toast.makeText(
+                getApplication(),
+                "Microphone permission is required to place SIP calls",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        // Normalize destination number according to user-selected country code rules
+        val targetNumber = CountryDialingHelper.normalizeOutgoingNumber(numberOrUri, selectedCountry.value)
+        val resolvedName = if (name.isNotBlank()) name else {
+            val matched = callerIdResolver.resolve(targetNumber) ?: callerIdResolver.resolve(trimmedInput)
+            matched?.name ?: ""
+        }
+        SipLogger.log("RingivaViewModel", "[UI-CALL-NORMALIZED] Normalized destination: '$targetNumber', resolvedName='$resolvedName'")
+
+        // Bug 2 (DialDuo parity): startOutgoingCall blocks on the PJSIP
+        // worker thread (runOnPjsipThreadAndWait, up to 10 s). Calling it
+        // here on the main thread froze the UI — every tab tap did nothing
+        // until it returned. DialDuo's identical helper documents "only
+        // call from a non-main thread" and routes makeCall through
+        // Dispatchers.IO, so do the same: the engine call runs on IO and
+        // the service start / error toast come back on Main.
+        if (placingCall) {
+            SipLogger.log("RingivaViewModel", "[UI-CALL-INIT] MakeCall ignored: a call is already being placed", false)
+            return
+        }
+        placingCall = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val callStarted = try {
+                sipEngine.startOutgoingCall(targetNumber, resolvedName, currentAcc)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "[UI-CALL-RESULT] startOutgoingCall threw: ${t.message}", true)
+                false
+            }
+            SipLogger.log("RingivaViewModel", "[UI-CALL-RESULT] sipEngine.startOutgoingCall returned: $callStarted")
+            withContext(Dispatchers.Main) {
+                placingCall = false
+                if (callStarted) {
+                    VoipCallService.startServiceForOutgoingCall(getApplication(), targetNumber, resolvedName)
+                } else {
+                    val errorMsg = sipEngine.lastCallError ?: "Unable to place call. Please check your SIP account configuration in Settings."
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        errorMsg,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun answerCall() {
+        sipEngine.answerIncomingCall()
+    }
+
+    fun rejectCall() {
+        sipEngine.rejectIncomingCall()
+    }
+
+    fun endCall() {
+        sipEngine.endCall()
+    }
+
+    fun toggleMute() = sipEngine.toggleMute()
+    fun toggleSpeaker() = sipEngine.toggleSpeaker()
+    fun toggleBluetooth() = sipEngine.toggleBluetooth()
+    fun toggleHold() = sipEngine.toggleHold()
+    fun sendDtmf(digit: Char) = sipEngine.sendDtmf(digit)
+    // transferCall blocks on the PJSIP worker thread
+    // (runOnPjsipThreadAndWait, up to 10 s) — calling it on the main
+    // thread froze the UI, the same pattern as the makeCall tab-freeze
+    // fixed in v1.1.2. Route it through Dispatchers.IO like makeCall;
+    // the transfer result is already surfaced via lastCallError.
+    fun transferCall(targetUri: String, isAttended: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sipEngine.transferCall(targetUri, isAttended)
+        }
+    }
+
+    val currentAudioRoute: StateFlow<app.netlify.ringiva.audio.AudioDeviceRoute> = audioRoute.currentRoute
+    val availableAudioRoutes: StateFlow<List<app.netlify.ringiva.audio.AudioDeviceRoute>> = audioRoute.availableRoutes
+    val isBluetoothConnected: StateFlow<Boolean> = audioRoute.isBluetoothConnected
+
+    /** Routes the Speaker button offers — tap cycle and long-press
+     *  chooser: Earpiece → Loudspeaker → Bluetooth (Bluetooth only
+     *  while a Bluetooth audio device is actually connected). */
+    val speakerRoutes: StateFlow<List<app.netlify.ringiva.audio.AudioDeviceRoute>> = audioRoute.speakerRoutes
+
+    fun toggleAudioRoute() {
+        audioRoute.toggleRoute()
+    }
+
+    fun setAudioRoute(route: app.netlify.ringiva.audio.AudioDeviceRoute) {
+        audioRoute.setRoute(route)
+    }
+
+    fun toggleRecording(): Boolean {
+        return sipEngine.toggleRecording()
+    }
+
+    // Account Management
+    fun saveAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            if (account.isDefault) {
+                db.sipAccountDao().clearDefaultFlags()
+            }
+            if (account.id == 0L) {
+                db.sipAccountDao().insertAccount(account)
+            } else {
+                db.sipAccountDao().updateAccount(account)
+            }
+        }
+    }
+
+    fun deleteAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            db.sipAccountDao().deleteAccount(account)
+        }
+    }
+
+    fun setDefaultAccount(account: SipAccountEntity) {
+        viewModelScope.launch {
+            db.sipAccountDao().clearDefaultFlags()
+            db.sipAccountDao().updateAccount(account.copy(isDefault = true))
+        }
+    }
+
+    fun testAccountRegistration(account: SipAccountEntity, passwordPlain: String? = null) {
+        viewModelScope.launch {
+            _isTestingRegistration.value = true
+            _testReport.value = null
+            val report = sipEngine.testRegistration(account, passwordPlain)
+            _testReport.value = report
+            _isTestingRegistration.value = false
+
+            // Update registration status in DB
+            val status = if (report.success) "Registered" else "Registration Failed"
+            db.sipAccountDao().updateRegistrationStatus(
+                id = account.id,
+                status = status,
+                error = report.errorMessage,
+                code = report.statusCode,
+                timestamp = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun clearTestReport() {
+        _testReport.value = null
+    }
+
+    // Contacts
+    fun syncDeviceContacts() {
+        if (!app.netlify.ringiva.data.DeviceContactsHelper.hasContactsPermission(getApplication())) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isSyncingContacts.value = true
+            try {
+                val deviceContacts = app.netlify.ringiva.data.DeviceContactsHelper.loadDeviceContacts(getApplication())
+                if (deviceContacts.isNotEmpty()) {
+                    val existingNumbers = db.contactDao().getAllPhoneNumbers()
+                        .map { it.filter { ch -> ch.isDigit() || ch == '+' } }
+                        .toSet()
+                    val newContacts = deviceContacts.filter { dc ->
+                        val clean = dc.primaryNumber.filter { ch -> ch.isDigit() || ch == '+' }
+                        clean.isNotBlank() && !existingNumbers.contains(clean)
+                    }
+                    if (newContacts.isNotEmpty()) {
+                        db.contactDao().insertAll(newContacts)
+                        SipLogger.log("RingivaViewModel", "Imported ${newContacts.size} new device contacts into Ringiva")
+                    }
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("RingivaViewModel", "syncDeviceContacts failed: ${e.message}", true)
+            } finally {
+                _isSyncingContacts.value = false
+            }
+        }
+    }
+
+    fun toggleFavorite(contact: ContactEntity) {
+        viewModelScope.launch {
+            db.contactDao().setFavorite(contact.id, !contact.isFavorite)
+        }
+    }
+
+    fun saveContact(
+        contact: ContactEntity,
+        saveToDevice: Boolean = false,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            var deviceSuccess = true
+            try {
+                if (saveToDevice && contact.id == 0L && !contact.isDeviceContact) {
+                    if (app.netlify.ringiva.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
+                        deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.insertDeviceContact(
+                            getApplication(),
+                            contact.name,
+                            contact.primaryNumber,
+                            contact.sipUri
+                        )
+                    }
+                } else if (contact.isDeviceContact) {
+                    if (app.netlify.ringiva.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
+                        deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.updateDeviceContact(
+                            getApplication(),
+                            contact,
+                            contact.name,
+                            contact.primaryNumber
+                        )
+                    }
+                }
+
+                if (contact.id == 0L) {
+                    db.contactDao().insertContact(contact)
+                } else {
+                    db.contactDao().updateContact(contact)
+                }
+                withContext(Dispatchers.Main) {
+                    onComplete(deviceSuccess)
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("RingivaViewModel", "saveContact error: ${e.message}", true)
+                withContext(Dispatchers.Main) {
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    fun deleteContact(
+        contact: ContactEntity,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            var deviceSuccess = true
+            try {
+                if (contact.isDeviceContact) {
+                    deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.deleteDeviceContact(
+                        getApplication(),
+                        contact
+                    )
+                }
+                db.contactDao().deleteContact(contact)
+                withContext(Dispatchers.Main) {
+                    onComplete(deviceSuccess)
+                }
+            } catch (e: Throwable) {
+                SipLogger.log("RingivaViewModel", "deleteContact error: ${e.message}", true)
+                withContext(Dispatchers.Main) {
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    // Call Screen Studio Controls
+    fun updateCallScreenConfig(config: app.netlify.ringiva.data.preferences.CallScreenConfig) {
+        preferences.updateCallScreenConfig(config)
+    }
+
+    fun applyCallScreenPreset(presetName: String) {
+        val preset = app.netlify.ringiva.data.preferences.CallScreenConfig.getPresetConfig(presetName)
+        preferences.updateCallScreenConfig(preset)
+    }
+
+    // Blocked numbers
+    fun blockNumber(numberOrUri: String, label: String = "Blocked Caller") {
+        viewModelScope.launch {
+            val blocked = BlockedNumberEntity(
+                pattern = numberOrUri,
+                blockType = if (numberOrUri.contains("@")) "SipUri" else "Number",
+                label = label
+            )
+            db.blockedNumberDao().insertBlocked(blocked)
+        }
+    }
+
+    fun unblock(blocked: BlockedNumberEntity) {
+        viewModelScope.launch {
+            db.blockedNumberDao().deleteBlocked(blocked)
+        }
+    }
+
+    // Call History
+    fun deleteCallRecord(call: CallRecordEntity) {
+        viewModelScope.launch {
+            db.callRecordDao().deleteCall(call)
+        }
+    }
+
+    fun clearCallHistory() {
+        viewModelScope.launch {
+            db.callRecordDao().clearHistory()
+        }
+    }
+
+    // Recordings
+    fun deleteRecording(rec: CallRecordingEntity) {
+        viewModelScope.launch {
+            try {
+                java.io.File(rec.filePath).delete()
+            } catch (_: Exception) {}
+            db.callRecordingDao().deleteRecording(rec)
+        }
+    }
+
+    fun renameRecording(rec: CallRecordingEntity, newName: String) {
+        viewModelScope.launch {
+            db.callRecordingDao().renameRecording(rec.id, newName)
+        }
+    }
+
+    // Codecs toggle & priority — persisted, then applied to the engine via
+    // codecSetPriority (0 = disabled). The list is re-read from the engine
+    // afterwards, so a toggle the engine cannot apply disappears.
+    fun toggleCodec(codecId: String) {
+        val updated = _codecs.value.map {
+            if (it.id == codecId) it.copy(isEnabled = !it.isEnabled) else it
+        }
+        _codecs.value = updated
+        preferences.setDisabledCodecIds(updated.filter { !it.isEnabled }.map { it.id }.toSet())
+        refreshCodecsFromEngine()
+    }
+
+    // Echo cancellation toggle — persisted, then applied to the engine via
+    // AudDevManager.setEcOptions (SipEngine.setEchoCancellation). Unlike the
+    // old screen, which only displayed a hardware-availability claim, this
+    // switch genuinely turns the engine's echo canceller on/off. Default ON.
+    fun setEchoCancellation(enabled: Boolean) {
+        preferences.setEchoCancellationEnabled(enabled)
+        app.netlify.ringiva.sip.SipEngine.setEchoCancellation(enabled)
+        audioProcessing.refreshStatuses()
+    }
+
+    // Incoming call ringtone — persisted; the incoming-call path
+    // (VoipCallService) reads it on every incoming call and plays the
+    // resolved sound, so a change here takes effect on the next call.
+    fun updateRingtoneConfig(config: app.netlify.ringiva.data.preferences.RingtoneConfig) {
+        preferences.updateRingtoneConfig(config)
+    }
+
+    // Diagnostics Helpers
+    suspend fun runStunTest(server: String): StunResult {
+        val parts = server.split(":")
+        val host = parts[0]
+        val port = parts.getOrNull(1)?.toIntOrNull() ?: 19302
+        return StunClient.query(host, port)
+    }
+
+    suspend fun runDnsTest(domain: String): DnsResult {
+        return DnsResolver.resolve(domain)
+    }
+
+    fun checkBatteryOptimization(): Boolean {
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm?.isIgnoringBatteryOptimizations(getApplication<Application>().packageName) ?: true
+        } else true
+    }
+
+    fun getNetworkInfo(): Pair<String, String> {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return Pair("Unknown", "Unavailable")
+        val network = cm.activeNetwork ?: return Pair("No Connection", "Disconnected")
+        val caps = cm.getNetworkCapabilities(network) ?: return Pair("Unknown", "No capabilities")
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Pair("Wi-Fi", "High Speed Local Wireless")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Pair("Mobile Data", "Cellular (4G/5G)")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Pair("Ethernet", "Wired LAN")
+            else -> Pair("Active Network", "Online")
+        }
+    }
+}

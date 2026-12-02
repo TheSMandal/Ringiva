@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Voiphone"
+rootProject.name = "Ringiva"
 
 include(":app")

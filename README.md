@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="VoiPhone logo" width="128" />
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Ringiva logo" width="128" />
 </p>
 
-<h1 align="center">VoiPhone</h1>
+<h1 align="center">Ringiva</h1>
 
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.12-22c55e.svg" alt="Version 1.1.12" />
+  <img src="https://img.shields.io/badge/version-1.1.13-22c55e.svg" alt="Version 1.1.13" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -16,19 +16,20 @@
 </p>
 
 <p align="center">
-  VoiPhone is Samim Mandal's own SIP softphone for Android — register your own SIP
+  Ringiva is Samim Mandal's own SIP softphone for Android — register your own SIP
   account and make and receive real internet calls, with a clean dialer, contacts,
   favourites and full call control.
 </p>
 
 <p align="center">
-  <a href="https://github.com/TheSMandal/VoiPhone/releases">Download</a> •
-  <a href="https://github.com/TheSMandal/VoiPhone/issues">Report an issue</a>
+  <a href="https://github.com/TheSMandal/Ringiva/releases">Download</a> •
+  <a href="https://github.com/TheSMandal/Ringiva/issues">Report an issue</a>
 </p>
 
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.13](#whats-new-in-1113)
 - [What's new in 1.1.12](#whats-new-in-1112)
 - [What's new in 1.1.11](#whats-new-in-1111)
 - [What's new in 1.1.10](#whats-new-in-1110)
@@ -39,7 +40,6 @@
 - [Setup guide](#setup-guide)
 - [Updating](#updating)
 - [Build from source](#build-from-source)
-- [Built on DialDuo](#built-on-dialduo)
 - [Contributing & issues](#contributing--issues)
 - [License](#license)
 
@@ -47,8 +47,8 @@
 
 ## About
 
-VoiPhone is a native Android SIP (Session Initiation Protocol) softphone. You bring
-your own SIP provider — server, domain, username and password — and VoiPhone handles
+Ringiva is a native Android SIP (Session Initiation Protocol) softphone. You bring
+your own SIP provider — server, domain, username and password — and Ringiva handles
 registration, calling, audio and call history on your phone.
 
 - **Your provider, your account** — no account with us, no middleman for your calls.
@@ -57,6 +57,18 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.13
+
+- **Ringiva — the app has a new name** — VoiPhone is now **Ringiva**,
+  everywhere: the launcher name, the header, About, Settings, notifications,
+  and the code. The new package name is `app.netlify.ringiva`, so this is a
+  **new app** on your phone, not an update: **uninstall VoiPhone first**,
+  then install Ringiva. Your accounts, contacts and call history do **not**
+  carry over — add your SIP account again after installing. Everything else
+  works exactly as in v1.1.12 (dial-pad live search, T9, green highlight,
+  tap a match to call). The green V logo stays for now, until the new
+  Ringiva logo is picked.
 
 ## What's new in 1.1.12
 
@@ -108,7 +120,7 @@ registration, calling, audio and call history on your phone.
   name now, for any of the 20 designs. The name still shows in the
   Call Screen Studio list, where designs are picked.
 - **Unsaved caller shows only the +91 number, once** — when the provider
-  sends the raw digits as the caller's display name, VoiPhone used to
+  sends the raw digits as the caller's display name, Ringiva used to
   show them as the name ("919775663225") with the formatted number
   ("+91 97756 63225") as a second line. A name that IS the number — in
   any format — is now rejected everywhere, so an unsaved caller shows
@@ -150,13 +162,13 @@ registration, calling, audio and call history on your phone.
   active/outgoing screen and the lock-screen notification — a raw SIP
   address is never shown as a name anywhere. If your provider sends the
   caller's name in the call (P-Asserted-Identity / Remote-Party-ID, the
-  CNAP name), VoiPhone shows it; saved name first, then the network name,
+  CNAP name), Ringiva shows it; saved name first, then the network name,
   then the number. Alliance currently sends no name, so unsaved callers
   show the number.
 - **Favourites start empty** — contacts starred in the phone's own Contacts
-  app no longer become VoiPhone favourites by themselves, and the same
+  app no longer become Ringiva favourites by themselves, and the same
   person with the number written two ways no longer appears twice.
-  Favourites now hold only what you star inside VoiPhone. One-time
+  Favourites now hold only what you star inside Ringiva. One-time
   cleanup on this update clears the old auto-added favourites.
 - **Telecom account Fix now works** — the Reliable Incoming Calls screen
   shows the real state: if the calling account is switched off in system
@@ -208,7 +220,7 @@ registration, calling, audio and call history on your phone.
   address or a domain. Invalid input shows a plain-language error.
 - **Incoming & outgoing calls** — full-screen incoming call screen, shown across
   the whole display even when the phone is locked, you are inside another app,
-  or VoiPhone is not open, with accept, decline and silence.
+  or Ringiva is not open, with accept, decline and silence.
 - **In-call controls** — exactly six working buttons: Mute, Keypad, Speaker, Hold,
   Record and Contacts.
 - **Incoming call ringtone** — pick the sound in Settings → Ringtone: four
@@ -281,18 +293,24 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 
 ### Step 1 — Download the APK
 
-1. Open the [**Releases page**](https://github.com/TheSMandal/VoiPhone/releases).
-2. Open the latest release (for example `v1.1.12`).
+1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
+2. Open the latest release (for example `v1.1.13`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `VoiPhone-1.1.12-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `VoiPhone-1.1.12-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `VoiPhone-1.1.12-x86_64.apk` — 64-bit Intel phones/tablets
-   - `VoiPhone-1.1.12-x86.apk` — 32-bit Intel phones/tablets
-   - `VoiPhone-1.1.12-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.13-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.13-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.13-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.13-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.13-universal.apk` — all CPUs in one file
 
+> **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
+> new package name `app.netlify.ringiva`, so Android treats it as a different
+> app: it cannot install over VoiPhone. Uninstall VoiPhone, then install
+> Ringiva, then add your SIP account again — accounts, contacts and call
+> history do not carry over.
+>
 > If you installed the earlier **v1.1** release, **uninstall it first**:
 > v1.1 was signed with a debug certificate and later versions use the real
 > release certificate, so Android will refuse to install over it
@@ -306,7 +324,7 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 
 ## Setup guide
 
-Follow these steps once, right after installing — then VoiPhone is ready
+Follow these steps once, right after installing — then Ringiva is ready
 to use every day.
 
 ### 1. Grant permissions
@@ -333,20 +351,20 @@ permission, the other person will not hear you.
 
 > **Where do I get a SIP account?** From your SIP provider — your office
 > phone system, your broadband provider, or any SIP service. The provider
-> gives you the server address, username and password; VoiPhone cannot
+> gives you the server address, username and password; Ringiva cannot
 > create an account for you.
 
 ### 3. Make incoming calls reliable
 
 So that every call reaches you — even when the phone is locked, you are
-inside another app, or VoiPhone is not open — open
+inside another app, or Ringiva is not open — open
 **Settings → Reliable Incoming Calls** and follow what it shows. It checks
 the real state of each item and takes you to the exact phone setting:
 
 - **Full-screen intent** (Android 14+) — lets incoming calls fill the
   whole display.
 - **Display over other apps** — lets the call screen appear above other apps.
-- **Battery optimisation off** — stops the phone from killing VoiPhone in
+- **Battery optimisation off** — stops the phone from killing Ringiva in
   the background.
 
 ### 4. Pick your call screen
@@ -373,8 +391,12 @@ echoing back, open **Settings → Call Quality** and check that
 ## Updating
 
 When a new version is released, download the new APK from the
-[**Releases page**](https://github.com/TheSMandal/VoiPhone/releases) and install
+[**Releases page**](https://github.com/TheSMandal/Ringiva/releases) and install
 it over the old one — your accounts, contacts and history stay as they are.
+
+> This does **not** apply to the 1.1.12 → 1.1.13 move: 1.1.13 is a new app
+> (new package name), so VoiPhone must be uninstalled first and nothing
+> carries over. From 1.1.13 onward, updates install over Ringiva as normal.
 
 ## Build from source
 
@@ -399,35 +421,24 @@ excludes `*.jks` and `local.properties`.
 
 **App details**
 
-- **Package:** `com.aistudio.voiphone.kxmpzq`
-- **Version:** 1.1.12 (`versionCode` 14)
+- **Package:** `app.netlify.ringiva`
+- **Version:** 1.1.13 (`versionCode` 15)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine
 - **Design by:** Samim Mandal
 
-## Built on DialDuo
-
-VoiPhone's SIP engine is based on
-[DialDuo](https://github.com/nazimunaeem/DialDuo) — the open-source Dialer +
-SIP Calling Client for Android by **Nazim U. Naeem** (the continuation of his
-[IPDial](https://github.com/nazimunaeem/IPDial) project). A reference copy of
-the IPDial project is kept in this repository under `.ipdial_ref/` (it is
-reference material only; the VoiPhone app itself lives in `app/`).
-
 ## Contributing & issues
 
 Found a bug, or want a feature? Open an
-[issue](https://github.com/TheSMandal/VoiPhone/issues) with what happened, what
-you expected, and your app version (Settings → About VoIPhone). Pull requests
+[issue](https://github.com/TheSMandal/Ringiva/issues) with what happened, what
+you expected, and your app version (Settings → About Ringiva). Pull requests
 are welcome.
 
 ## License
 
-VoiPhone is licensed under the **GNU General Public License v3.0 (GPL-3.0)** —
-the same license as the [DialDuo](https://github.com/nazimunaeem/DialDuo)
-engine it is built on. You are free to use, study, share and modify it under
-the terms of that license; if you distribute a modified version, you must
-share your source code under the same license. Read the full license text at
-[gnu.org/licenses/gpl-3.0](https://www.gnu.org/licenses/gpl-3.0.html) or in the
-`LICENSE` file of the DialDuo repository.
+Ringiva is licensed under the **GNU General Public License v3.0 (GPL-3.0)**.
+You are free to use, study, share and modify it under the terms of that
+license; if you distribute a modified version, you must share your source
+code under the same license. Read the full license text at
+[gnu.org/licenses/gpl-3.0](https://www.gnu.org/licenses/gpl-3.0.html).

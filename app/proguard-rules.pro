@@ -8,9 +8,9 @@
 # App entry points (manifest components — kept explicitly so R8 can
 # never drop the launcher activity, the app class, a call service
 # or the boot receiver)
--keep class com.example.MainActivity
--keep class com.example.VoiphoneApp
--keep class com.example.service.** { *; }
+-keep class app.netlify.ringiva.MainActivity
+-keep class app.netlify.ringiva.RingivaApp
+-keep class app.netlify.ringiva.service.** { *; }
 
 # Room & SQLite
 -keep class androidx.room.** { *; }
@@ -18,11 +18,11 @@
 -dontwarn androidx.room.**
 
 # Data layer: entities, DAOs and preferences (Room + settings screens)
--keep class com.example.data.entity.** { *; }
--keep class com.example.data.dao.** { *; }
--keep class com.example.data.preferences.** { *; }
+-keep class app.netlify.ringiva.data.entity.** { *; }
+-keep class app.netlify.ringiva.data.dao.** { *; }
+-keep class app.netlify.ringiva.data.preferences.** { *; }
 
 # Moshi & Retrofit Models
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
--keep class com.example.sip.** { *; }
+-keep class app.netlify.ringiva.sip.** { *; }
 
