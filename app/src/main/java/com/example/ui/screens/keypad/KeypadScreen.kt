@@ -371,8 +371,8 @@ fun KeypadScreen(
                                         .semantics { contentDescription = "Hide keypad" },
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    val dotColor = MaterialTheme.colorScheme.onSurface
                                     Canvas(modifier = Modifier.size(21.dp)) {
-                                        val dotColor = MaterialTheme.colorScheme.onSurface
                                         for ((cx, cy) in VivoGridDotCentersDp) {
                                             drawCircle(
                                                 color = dotColor,
@@ -400,9 +400,8 @@ fun KeypadScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                                     ) {
                                         Icon(
                                             imageVector = VivoDialIcon,
@@ -900,10 +899,10 @@ fun KeypadDigitButton(
                     letterSpacing = 1.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = (letterSize + 1).sp,
-                    modifier = Modifier.height((letterSize + 1).sp)
+                    modifier = Modifier.height((letterSize + 1).dp)
                 )
             } else {
-                Spacer(modifier = Modifier.height((letterSize + 1).sp))
+                Spacer(modifier = Modifier.height((letterSize + 1).dp))
             }
         }
     }

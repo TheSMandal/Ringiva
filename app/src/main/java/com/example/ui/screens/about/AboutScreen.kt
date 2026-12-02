@@ -287,7 +287,7 @@ private data class SocialLink(
  * 15sp, handle 13sp muted, chevron "›" at the right.
  */
 @Composable
-fun SocialLinkRow(
+private fun SocialLinkRow(
     link: SocialLink,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
