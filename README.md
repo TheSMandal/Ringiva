@@ -12,6 +12,7 @@
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
   <img src="https://img.shields.io/badge/SIP-PJSIP-22c55e.svg" alt="PJSIP" />
+  <img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0" />
 </p>
 
 <p align="center">
@@ -24,6 +25,19 @@
   <a href="https://github.com/TheSMandal/VoiPhone/releases">Download</a> •
   <a href="https://github.com/TheSMandal/VoiPhone/issues">Report an issue</a>
 </p>
+
+## Contents
+
+- [About](#about)
+- [What's new in 1.1.8](#whats-new-in-118)
+- [Features](#features)
+- [Installation](#installation)
+- [Setup guide](#setup-guide)
+- [Updating](#updating)
+- [Build from source](#build-from-source)
+- [Built on DialDuo](#built-on-dialduo)
+- [Contributing & issues](#contributing--issues)
+- [License](#license)
 
 ---
 
@@ -40,34 +54,72 @@ registration, calling, audio and call history on your phone.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
 
+## What's new in 1.1.8
+
+- **Call Screen Studio** — 20 call-screen designs from the world's biggest phone
+  brands (see below). Pick one in Settings → Call Screen Studio, customise it
+  (background, accent colour, avatar style, caller-name size), and every incoming,
+  outgoing and active call uses your design.
+- **Engine update** — real echo cancellation (the other party no longer hears their
+  own voice back), calls survive a Wi-Fi → mobile-data switch, and more reliable
+  DTMF (keypad tones) for IVR menus.
+
 ## Features
 
+### At a glance
+
+| Area | What you get |
+|---|---|
+| Calling | SIP registration, direct dialling, full-screen incoming calls, 6 in-call buttons, call recording, call history |
+| Dialler | Recents above a stable keypad, customizable dial pad, copy & paste, favourites & speed dial |
+| Call Screen Studio | 20 brand designs, background / accent / avatar / name-size customisation |
+| Accounts & network | Multiple SIP accounts, STUN / TURN / ICE, Opus & G.711 codecs, echo cancellation |
+| Privacy & reliability | Blocked numbers, Do Not Disturb, reliable background incoming calls, diagnostics |
+
 ### Calling
+
 - **SIP registration** — register one or more SIP accounts (UDP / TCP / TLS),
   with registration status shown on every screen.
 - **Direct dialling** — call a number, a SIP URI (`sip:1001@192.168.1.100`), an IP
   address or a domain. Invalid input shows a plain-language error.
-- **Incoming & outgoing calls** — full-screen incoming call screen that works
-  from the lock screen, with accept, decline and silence.
-- **In-call controls** — mute, speaker, Bluetooth audio routing, hold / resume,
-  in-call dialpad (DTMF), and call transfer where supported.
+- **Incoming & outgoing calls** — full-screen incoming call screen, shown across
+  the whole display even when the phone is locked, you are inside another app,
+  or VoiPhone is not open, with accept, decline and silence.
+- **In-call controls** — exactly six working buttons: Mute, Keypad, Speaker, Hold,
+  Record and Contacts.
+- **One Speaker button** — tap to cycle Earpiece → Loudspeaker → Bluetooth.
+  Bluetooth appears in the cycle only while a Bluetooth audio device is actually
+  connected; long-press opens the audio-output chooser.
 - **Call recording** — record calls on your device and play, browse or export
   them from Recordings.
 - **Call history** — all, incoming, outgoing and missed calls, grouped by date,
   with duration, redial and delete.
 
 ### Dialler
+
 - **Recent calls above a stable dialler pad** — the Recents list sits above the
   keypad and scrolls on its own; the dialler stays fixed in place while you scroll.
   Pull Recents up and the dialler slides down out of the way so you can see every
   recent call, then slides back when you pull down.
 - **Customizable dial pad** — keypad size, button spacing, haptics and key tones
   (Settings → Dial Pad Customization).
-- **Call Screen Studio** — 20 stock call-screen designs (Vivo, Oppo, Realme, Motorola, Google Pixel, iPhone, Samsung, OnePlus, Xiaomi, Huawei, Nothing, Sony, Honor, ASUS, Nokia, Tecno, Infinix, Lenovo, LG, HTC), selectable in Settings → Call Screen Studio, with background, accent colour, avatar style and caller-name size customisation.
+- **Copy & paste** — long-press the number field to copy or paste a number.
 - **Favourites & Speed Dial** — star contacts and call them in one tap from a
   two-column favourites grid.
 
+### Call Screen Studio
+
+Twenty designs, each with its own look for incoming, outgoing and active calls —
+pick yours in **Settings → Call Screen Studio**, then customise the background,
+accent colour, avatar style and caller-name size, or reset to the stock look.
+
+Vivo OriginOS · Oppo ColorOS · Realme UI · Motorola Stock Android · Google Pixel ·
+iPhone iOS · Samsung One UI · OnePlus OxygenOS · Xiaomi HyperOS · Huawei HarmonyOS ·
+Nothing OS · Sony Xperia · Honor MagicOS · ASUS ZenUI · Nokia HMD · Tecno HiOS ·
+Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
+
 ### Accounts & network
+
 - **Multiple SIP accounts** — server, domain, port, username, authentication ID,
   password, outbound proxy and transport per account; enable / disable, test
   registration and re-register from the app.
@@ -80,6 +132,7 @@ registration, calling, audio and call history on your phone.
   prefix normalisation.
 
 ### Privacy & reliability
+
 - **Blocked numbers & spam rules** — block unwanted numbers, anonymous callers or
   specific prefixes.
 - **Do Not Disturb (DND)** — silence ringtone and vibration, with a schedule and
@@ -89,21 +142,17 @@ registration, calling, audio and call history on your phone.
 - **Diagnostics** — SIP server reachability, DNS, registration state and last
   error, in human-readable form.
 
-## Screenshots
-
-<p align="center">
-  <img src="public/assets/aistudio/Screenshot_20261026_184938_bb4afba9.jpg" alt="VoiPhone home screen" width="280" />
-  <img src="public/assets/aistudio/Screenshot_20261026_184940_76bd1eab.jpg" alt="VoiPhone dialler" width="280" />
-</p>
-
 ## Installation
 
 ### What you need
+
 - An Android phone or tablet running **Android 7.0 (API 24) or newer**.
-- About **30 MB** of free space (each APK is ~25 MB).
+- About **15 MB** of free space (each APK is about 5 MB; the universal APK is
+  about 14 MB).
 - Permission to install apps from outside the Play Store (your browser will ask once).
 
 ### Step 1 — Download the APK
+
 1. Open the [**Releases page**](https://github.com/TheSMandal/VoiPhone/releases).
 2. Open the latest release (for example `v1.1.8`).
 3. Download the APK for your phone's CPU (most modern phones are
@@ -117,16 +166,30 @@ registration, calling, audio and call history on your phone.
    - `VoiPhone-1.1.8-universal.apk` — all CPUs in one file
 
 > If you installed the earlier **v1.1** release, **uninstall it first**:
-> v1.1 was signed with a debug certificate and v1.1.1 uses the real
+> v1.1 was signed with a debug certificate and later versions use the real
 > release certificate, so Android will refuse to install over it
 > ("App not installed"). Uninstall, then install the new APK.
 
 ### Step 2 — Install it
+
 1. Open the downloaded APK file.
 2. If your phone asks, allow your browser to **"Install unknown apps"** (one-time permission).
 3. Tap **Install**, then **Open**.
 
-### Step 3 — Set up your SIP account
+## Setup guide
+
+Follow these steps once, right after installing — then VoiPhone is ready
+to use every day.
+
+### 1. Grant permissions
+
+When the app asks, allow **Microphone** (for calls), **Phone** (for call
+handling), **Contacts** (to see and call your contacts) and
+**Notifications** (for incoming-call alerts). Without the microphone
+permission, the other person will not hear you.
+
+### 2. Add your SIP account
+
 1. Open **Settings → SIP Accounts** (or tap **Accounts**).
 2. Tap **Add account** and fill in:
    - **Display name** — e.g. "Home" or "Office"
@@ -139,6 +202,38 @@ registration, calling, audio and call history on your phone.
 3. Save, then check the header — it should show **✓ Registered**.
    If it does not, open **Settings → Diagnostics** for the reason
    (wrong password, server unreachable, DNS failed, and so on).
+
+> **Where do I get a SIP account?** From your SIP provider — your office
+> phone system, your broadband provider, or any SIP service. The provider
+> gives you the server address, username and password; VoiPhone cannot
+> create an account for you.
+
+### 3. Make incoming calls reliable
+
+So that every call reaches you — even when the phone is locked, you are
+inside another app, or VoiPhone is not open — open
+**Settings → Reliable Incoming Calls** and follow what it shows. It checks
+the real state of each item and takes you to the exact phone setting:
+
+- **Full-screen intent** (Android 14+) — lets incoming calls fill the
+  whole display.
+- **Display over other apps** — lets the call screen appear above other apps.
+- **Battery optimisation off** — stops the phone from killing VoiPhone in
+  the background.
+
+### 4. Pick your call screen
+
+Open **Settings → Call Screen Studio**, tap any of the 20 designs to
+select it, and customise the background, accent colour, avatar style and
+caller-name size if you like. Every call from now on uses your design.
+
+### 5. Make your first call
+
+Dial a number you know, or a contact, and check that both sides can hear
+each other. During the call, try the six buttons — Mute, Keypad, Speaker,
+Hold, Record and Contacts. If the other person hears their own voice
+echoing back, open **Settings → Call Quality** and check that
+**Echo cancellation** is on.
 
 ## Updating
 
