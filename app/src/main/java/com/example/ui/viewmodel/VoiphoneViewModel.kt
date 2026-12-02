@@ -23,6 +23,7 @@ import com.example.data.security.KeystoreHelper
 import com.example.service.VoipCallService
 import com.example.sip.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,9 +82,24 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
 
     val callerIdResolver = com.example.data.CallerIdResolver.getInstance(application)
 
-    // Codecs
-    private val _codecs = MutableStateFlow(CodecRegistry.getDefaultCodecs())
+    // Codecs — the list is the codecs the PJSIP engine actually reports
+    // (SipEngine.getEngineCodecs), not the static catalogue. The static list
+    // below is only the pre-engine placeholder, with the persisted
+    // disabled state applied.
+    private val _codecs = MutableStateFlow(
+        CodecRegistry.getDefaultCodecs().map {
+            it.copy(isEnabled = !preferences.getDisabledCodecIds().contains(it.id))
+        }
+    )
     val codecs: StateFlow<List<SipCodec>> = _codecs.asStateFlow()
+
+    /** Re-reads the codec list from the engine (drops any toggle the engine cannot apply). */
+    fun refreshCodecsFromEngine() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val real = try { sipEngine.getEngineCodecs() } catch (_: Throwable) { null }
+            if (real != null) _codecs.value = real
+        }
+    }
 
     // Keypad Input
     private val _enteredNumber = MutableStateFlow("")
@@ -128,6 +144,20 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
         // Auto-sync phone address book if permission is granted
         if (com.example.data.DeviceContactsHelper.hasContactsPermission(application)) {
             syncDeviceContacts()
+        }
+
+        // The PJSIP endpoint starts asynchronously: retry a few times so the
+        // Codecs screen shows the codecs the engine really reports. Until
+        // then the static list (with persisted toggles) stays as placeholder.
+        viewModelScope.launch(Dispatchers.IO) {
+            repeat(4) { attempt ->
+                delay(if (attempt == 0) 1000L else 3000L)
+                val real = try { sipEngine.getEngineCodecs() } catch (_: Throwable) { null }
+                if (real != null) {
+                    _codecs.value = real
+                    return@launch
+                }
+            }
         }
     }
 
@@ -267,15 +297,6 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleRecording(): Boolean {
         return sipEngine.toggleRecording()
-    }
-
-    fun simulateIncomingCall(name: String = "Samim Mandal", number: String = "+1 (555) 019-2831") {
-        sipEngine.triggerIncomingCall(
-            fromName = name,
-            fromNumber = number,
-            fromUri = "sip:samim@voiphone.org",
-            accountName = activeAccount.value?.accountName ?: "Voiphone Primary SIP"
-        )
     }
 
     // Account Management
@@ -491,11 +512,16 @@ class VoiphoneViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // Codecs toggle & priority
+    // Codecs toggle & priority — persisted, then applied to the engine via
+    // codecSetPriority (0 = disabled). The list is re-read from the engine
+    // afterwards, so a toggle the engine cannot apply disappears.
     fun toggleCodec(codecId: String) {
-        _codecs.value = _codecs.value.map {
+        val updated = _codecs.value.map {
             if (it.id == codecId) it.copy(isEnabled = !it.isEnabled) else it
         }
+        _codecs.value = updated
+        preferences.setDisabledCodecIds(updated.filter { !it.isEnabled }.map { it.id }.toSet())
+        refreshCodecsFromEngine()
     }
 
     // Diagnostics Helpers
