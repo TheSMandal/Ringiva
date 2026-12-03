@@ -68,7 +68,7 @@ registration, calling, audio and call history on your phone.
 
 - **A partial number no longer shows a contact's name** — typing only a
   few digits (e.g. "9775") used to show the contact saved under the full
-  number (9775675823) as if you were calling them, and the call screen
+  number as if you were calling them, and the call screen
   showed that name with the short number. A contact's name now appears
   only when the dialled digits exactly match the saved number. The live
   search still suggests matches, but tapping one fills the full number
