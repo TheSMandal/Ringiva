@@ -35,7 +35,11 @@ data class TestRegistrationReport(
     val resolvedIp: String,
     val serverBanner: String,
     val transport: String,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // FIX (1.1.17): the registrar URI the attempt actually registered to
+    // (single resolver — see SipRegistrar). Shown in the test dialog so a
+    // stale/wrong host is visible without logcat.
+    val registrarUri: String = ""
 )
 
 object SipEngine {
@@ -90,6 +94,33 @@ object SipEngine {
 
     private val _accountStatuses = MutableStateFlow<Map<Long, String>>(emptyMap())
     val accountStatuses: StateFlow<Map<Long, String>> = _accountStatuses.asStateFlow()
+
+    /**
+     * Per-account registration attempt epochs (FIX 1.1.17). `testRegistration`
+     * used to read the pre-existing `accountStatuses` map entry — which
+     * belonged to the OLD delegate it had just deleted — and exited in ~20 ms
+     * reporting the STALE failure as the current test's result ("Handshake
+     * RTT 20 ms"). Each `addAccount` that creates a new delegate now bumps
+     * the epoch and records an initial "Registering" event; `onRegState`
+     * stamps its event with the current epoch; the test waits for an event
+     * carrying the epoch of ITS attempt only.
+     */
+    private data class RegEvent(val epoch: Int, val status: String, val code: Int, val atMs: Long)
+    private val regEpoch = ConcurrentHashMap<Long, Int>()
+    private val regEvents = ConcurrentHashMap<Long, RegEvent>()
+
+    /** Called by SipAccountDelegate.onRegState after setAccountStatus. */
+    internal fun recordRegEvent(accountId: Long, status: String, code: Int) {
+        val epoch = regEpoch[accountId] ?: 0
+        regEvents[accountId] = RegEvent(epoch, status, code, System.currentTimeMillis())
+    }
+
+    internal fun currentRegEpoch(accountId: Long): Int = regEpoch[accountId] ?: 0
+
+    internal fun regEventFor(accountId: Long, epoch: Int): RegEvent? {
+        val event = regEvents[accountId]
+        return if (event != null && event.epoch == epoch) event else null
+    }
 
     @Volatile
     var lastCallError: String? = null
@@ -313,11 +344,42 @@ object SipEngine {
         }
     }
 
+    /**
+     * FIX (1.1.17): boot validation. A stored row that cannot be registered
+     * (no registrar host, no username, or an undecryptable stored password)
+     * is NOT silently registered to a wrong host — it is marked
+     * "Needs Attention" with the reason, so the user sees what to fix
+     * instead of a bare timeout. Valid rows are normalised first (blank
+     * server filled from the domain, port repaired) and the normalised row
+     * is persisted back only when it changed.
+     */
     private suspend fun loadAndRegisterDatabaseAccounts() {
         try {
             val db = RingivaDatabase.getInstance(appContext)
             val accounts = db.sipAccountDao().getEnabledAccounts()
-            for (acc in accounts) {
+            for (raw in accounts) {
+                val acc = SipRegistrar.normalised(raw)
+                if (acc != raw) {
+                    try {
+                        db.sipAccountDao().updateAccount(acc)
+                    } catch (_: Throwable) {}
+                }
+                val problem = SipRegistrar.validationProblem(acc)
+                    ?: if (acc.passwordEncrypted.isNotBlank() &&
+                        KeystoreHelper.decryptResult(acc.passwordEncrypted).isFailure
+                    ) {
+                        "Stored password unreadable — please re-enter it."
+                    } else null
+                if (problem != null) {
+                    SipLogger.log(TAG, "Account ${acc.id} needs attention: $problem", true)
+                    setAccountStatus(acc.id, "Needs Attention")
+                    try {
+                        db.sipAccountDao().updateRegistrationStatus(
+                            acc.id, "Needs Attention", problem, 0, System.currentTimeMillis()
+                        )
+                    } catch (_: Throwable) {}
+                    continue
+                }
                 addAccount(acc)
             }
         } catch (e: Exception) {
@@ -326,7 +388,7 @@ object SipEngine {
     }
 
     fun addAccount(account: SipAccountEntity, overridePassword: String? = null): Boolean {
-        SipLogger.log(TAG, "addAccount: id=${account.id} user=${account.sipUsername} domain=${account.sipDomain}")
+        SipLogger.log(TAG, "addAccount: id=${account.id} user=${account.sipUsername} registrar=${SipRegistrar.registrarUri(account)}")
         return runOnPjsipThreadAndWait {
             addAccountOnPjsipThread(account, overridePassword)
         } ?: false
@@ -340,65 +402,70 @@ object SipEngine {
             return false
         }
 
-        try {
-            // Remove previous instance if existing
-            accountMap[account.id]?.let { oldDelegate ->
-                try { oldDelegate.delete() } catch (_: Throwable) {}
-                accountMap.remove(account.id)
-            }
+        // FIX (1.1.17): normalise the row in memory first, so every field
+        // below (host, port, proxy) comes from one consistent state.
+        val acc = SipRegistrar.normalised(account)
 
-            val cleanUsername = account.sipUsername.trim()
-            var cleanDomain = (if (account.sipDomain.isNotBlank()) account.sipDomain else account.sipServer)
-                .trim().removePrefix("sip:").removePrefix("sips:")
-            var explicitPort = account.localSipPort
-            if (cleanDomain.contains(":")) {
-                val parts = cleanDomain.split(":")
-                cleanDomain = parts[0]
-                if (explicitPort <= 0) {
-                    explicitPort = parts.getOrNull(1)?.toIntOrNull() ?: 5060
-                }
-            }
-            val cleanProxy = account.outboundProxy.trim().removePrefix("sip:").removePrefix("sips:")
-            val password = if (!overridePassword.isNullOrBlank()) {
-                overridePassword
-            } else {
-                KeystoreHelper.decrypt(account.passwordEncrypted)
-            }
-            // A stored (non-blank) password that decrypts to empty means the
-            // keystore key is gone (e.g. after a backup restore) — never
-            // register with an empty password and fail later with a bare 401.
-            // KeystoreHelper returns "" both for empty input and for any
-            // decryption failure, so a non-blank stored value decrypting to
-            // "" is the failure signal (an account saved with a genuinely
-            // empty password stores a blank value).
-            if (overridePassword.isNullOrBlank() && account.passwordEncrypted.isNotBlank() && password.isEmpty()) {
+        // FIX (1.1.17): validate the stored password BEFORE deleting the old
+        // delegate. Before this fix the check ran after the delete, so a
+        // keystore failure stranded the account: the last-good delegate was
+        // already gone and PJSIP's own 30 s retry died with it.
+        val password: String = if (!overridePassword.isNullOrBlank()) {
+            overridePassword
+        } else {
+            val result = KeystoreHelper.decryptResult(acc.passwordEncrypted)
+            if (result.isFailure) {
                 val msg = "Stored password unreadable — please re-enter it."
                 lastCallError = msg
-                SipLogger.log(TAG, "addAccount ${account.id}: stored password could not be decrypted; not registering", true)
-                setAccountStatus(account.id, "Password Unreadable")
+                SipLogger.log(TAG, "addAccount ${acc.id}: stored password could not be decrypted; keeping last-good delegate", true)
+                setAccountStatus(acc.id, "Password Unreadable")
                 engineScope.launch {
                     try {
                         RingivaDatabase.getInstance(appContext).sipAccountDao()
-                            .updateRegistrationStatus(account.id, "Password Unreadable", msg, 0, System.currentTimeMillis())
+                            .updateRegistrationStatus(acc.id, "Password Unreadable", msg, 0, System.currentTimeMillis())
                     } catch (_: Throwable) {}
                 }
                 return false
             }
+            result.getOrDefault("")
+        }
+
+        try {
+            // Remove previous instance if existing (only now that the new
+            // config is proven usable — password decrypted above).
+            accountMap[acc.id]?.let { oldDelegate ->
+                try { oldDelegate.delete() } catch (_: Throwable) {}
+                accountMap.remove(acc.id)
+            }
+
+            val cleanUsername = acc.sipUsername.trim()
+            // FIX (1.1.17): ONE resolver for the registrar host (SipRegistrar).
+            // The old code registered to sipDomain-first here while
+            // testRegistration resolved sipServer-first, so a drifted row
+            // sent REGISTER to a stale host while the test showed the other.
+            val cleanDomain = SipRegistrar.resolveRegistrarHost(acc)
+            val registrarUri = SipRegistrar.registrarUri(acc)
+            if (acc.sipDomain.isNotBlank() && acc.sipServer.isNotBlank() &&
+                SipRegistrar.cleanHost(acc.sipDomain) != SipRegistrar.cleanHost(acc.sipServer)
+            ) {
+                SipLogger.log(
+                    TAG,
+                    "addAccount ${acc.id}: sipDomain '${acc.sipDomain}' differs from sipServer '${acc.sipServer}'; registering to sipServer ($registrarUri)",
+                    true
+                )
+            }
+            val cleanProxy = acc.outboundProxy.trim().removePrefix("sip:").removePrefix("sips:")
 
             val acfg = AccountConfig().apply {
                 idUri = "sip:$cleanUsername@$cleanDomain"
 
-                val transportSuffix = when (account.transport.uppercase()) {
+                val transportSuffix = when (acc.transport.uppercase()) {
                     "TCP" -> ";transport=tcp"
                     "TLS" -> ";transport=tls"
                     else -> ""
                 }
 
-                regConfig.registrarUri = if (explicitPort > 0 && explicitPort != 5060) {
-                    "sip:$cleanDomain:$explicitPort$transportSuffix"
-                } else {
-                    "sip:$cleanDomain$transportSuffix"
-                }
+                regConfig.registrarUri = registrarUri
 
                 regConfig.timeoutSec = 180
                 regConfig.retryIntervalSec = 30
@@ -406,6 +473,14 @@ object SipEngine {
                 regConfig.delayBeforeRefreshSec = 90
 
                 try {
+                    // FIX (1.1.17, DialDuo parity): do NOT use STUN for SIP
+                    // signalling. PJSIP's default resolves the account's
+                    // public (CGNAT) address via STUN and puts it in Via /
+                    // Contact; a private 10.x SBC may then fail to route
+                    // the 401 back. Rely on Via received/rport +
+                    // contactRewrite instead, exactly as DialDuo does.
+                    natConfig.sipStunUse = pjsua_stun_use.PJSUA_STUN_USE_DISABLED
+                    natConfig.sipOutboundUse = 0
                     natConfig.udpKaIntervalSec = 15L
                     natConfig.contactRewriteUse = 1
                     natConfig.contactUseSrcPort = 1
@@ -413,7 +488,7 @@ object SipEngine {
                     natConfig.sdpNatRewriteUse = 1
                 } catch (_: Throwable) {}
 
-                val authUser = account.authUsername.ifBlank { cleanUsername }
+                val authUser = acc.authUsername.ifBlank { cleanUsername }
                 val cred = AuthCredInfo("digest", "*", authUser, 0, password)
                 sipConfig.authCreds.add(cred)
 
@@ -426,28 +501,43 @@ object SipEngine {
                     sipConfig.proxies.add(proxyUri)
                 }
 
-                transportManager.createTransport(ep, account.transport) { msg, isErr ->
+                transportManager.createTransport(ep, acc.transport) { msg, isErr ->
                     SipLogger.log(TAG, msg, isErr)
                 }
+                // FIX (1.1.17, DialDuo parity): pin the account to the
+                // transport just created, instead of letting PJSIP pick
+                // one (wrong pick = REGISTER out over TCP/TLS to a
+                // UDP-only server, i.e. no response at all).
+                val tpId = transportManager.transportIdFor(acc.transport)
+                if (tpId >= 0) sipConfig.transportId = tpId
             }
 
             val delegate = SipAccountDelegate(
-                accountId = account.id,
-                accountEntity = account,
+                accountId = acc.id,
+                accountEntity = acc,
                 appContext = appContext,
                 callMap = callMap
             ) { msg, isErr ->
                 SipLogger.log(TAG, msg, isErr)
             }
 
-            delegate.create(acfg)
-            accountMap[account.id] = delegate
-            accountConfigs[account.id] = account
+            // FIX (1.1.17): bump the registration epoch BEFORE creating the
+            // delegate, so any onRegState — even a fast one during create —
+            // is stamped with THIS attempt's epoch and testRegistration waits
+            // for it instead of a stale status from the old delegate.
+            val newEpoch = (regEpoch[acc.id] ?: 0) + 1
+            regEpoch[acc.id] = newEpoch
+            regEvents[acc.id] = RegEvent(newEpoch, "Registering", 0, System.currentTimeMillis())
 
-            SipLogger.log(TAG, "Account ${account.id} added and registering to ${acfg.regConfig.registrarUri}")
+            delegate.create(acfg)
+            accountMap[acc.id] = delegate
+            accountConfigs[acc.id] = acc
+
+            SipLogger.log(TAG, "Account ${acc.id} added and registering to ${acfg.regConfig.registrarUri}" +
+                if (cleanProxy.isNotBlank()) " via outbound proxy sip:$cleanProxy" else "")
             return true
         } catch (e: Throwable) {
-            SipLogger.log(TAG, "Failed to create account ${account.id}: ${e.message}", true)
+            SipLogger.log(TAG, "Failed to create account ${acc.id}: ${e.message}", true)
             return false
         }
     }
@@ -704,7 +794,10 @@ object SipEngine {
         val destinationUri = when {
             cleanDest.startsWith("sip:", ignoreCase = true) || cleanDest.startsWith("sips:", ignoreCase = true) -> cleanDest
             cleanDest.contains("@") -> "sip:$cleanDest"
-            else -> "sip:$cleanDest@${chosenAcc.sipDomain.ifBlank { chosenAcc.sipServer }}"
+            // FIX (1.1.17): outgoing calls use the same single resolver as
+            // registration, so a call can never go to the stale domain while
+            // REGISTER goes to the server (or vice versa).
+            else -> "sip:$cleanDest@${SipRegistrar.resolveRegistrarHost(chosenAcc)}"
         }
         SipLogger.log(TAG, "[OUTGOING-CALL-FLOW][Step 3/6] Resolved destinationUri: '$destinationUri'")
 
@@ -1266,17 +1359,24 @@ object SipEngine {
     /**
      * Executes a real SIP registration test for [account], returns detailed report.
      * Every reported field is measured, never fabricated: the IP comes from a
-     * real DNS lookup, the status code is the one PJSIP's onRegState persisted
-     * for this account, and there is no server banner because PJSIP does not
+     * real DNS lookup, the status code is the one PJSIP's onRegState reported
+     * for THIS attempt, and there is no server banner because PJSIP does not
      * expose one (the dialog hides the banner row when it is blank).
+     *
+     * FIX (1.1.17): the host is resolved with the same single resolver as
+     * registration (SipRegistrar), the report carries the real registrar URI,
+     * and the wait is epoch-tracked — it waits for the NEW delegate's
+     * onRegState, never for a stale status left by the old delegate. If no
+     * response arrives within 3 s the report says so ("Registering") instead
+     * of dressing a stale failure up as this test's result.
      */
     suspend fun testRegistration(
         account: SipAccountEntity,
         overridePassword: String? = null
     ): TestRegistrationReport =
         withContext(Dispatchers.IO) {
-            val rawHost = account.sipServer.ifBlank { account.sipDomain }
-            val host = rawHost.substringBefore(":").trim()
+            val host = SipRegistrar.resolveRegistrarHost(account)
+            val uri = SipRegistrar.registrarUri(account)
             if (host.isBlank()) {
                 return@withContext TestRegistrationReport(
                     success = false,
@@ -1286,7 +1386,8 @@ object SipEngine {
                     resolvedIp = "None",
                     serverBanner = "",
                     transport = account.transport,
-                    errorMessage = "SIP Server/Domain is empty"
+                    errorMessage = "SIP Server/Domain is empty",
+                    registrarUri = uri
                 )
             }
 
@@ -1298,27 +1399,39 @@ object SipEngine {
 
             val startMs = System.currentTimeMillis()
             val added = addAccount(account, overridePassword)
-            // Wait up to 3 seconds for onRegState
+            if (!added) {
+                // addAccount already set the specific status (e.g. "Password
+                // Unreadable") and lastCallError on its failure path; report
+                // that, never a generic string and never a stale map entry.
+                val finalStatus = accountStatuses.value[account.id]
+                    ?.takeIf { it == "Password Unreadable" } ?: "Failed"
+                return@withContext TestRegistrationReport(
+                    success = false,
+                    statusCode = 0,
+                    reasonPhrase = finalStatus,
+                    rttMs = System.currentTimeMillis() - startMs,
+                    resolvedIp = resolvedIp,
+                    serverBanner = "",
+                    transport = account.transport,
+                    errorMessage = lastCallError ?: "Registration ended in state: $finalStatus",
+                    registrarUri = uri
+                )
+            }
+
+            // Wait up to 3 seconds for THIS attempt's onRegState, tracked by
+            // epoch — never the stale map entry of a deleted delegate.
+            val epoch = currentRegEpoch(account.id)
+            var event = regEventFor(account.id, epoch)
             var checks = 0
-            var finalStatus = accountStatuses.value[account.id] ?: if (added) "Registering" else "Failed"
-            while (checks < 6 && (finalStatus == "Registering" || finalStatus == "Unregistered")) {
+            while (checks < 6 && (event == null || event.status == "Registering" || event.status == "Unregistered")) {
                 delay(500L)
-                finalStatus = accountStatuses.value[account.id] ?: finalStatus
+                event = regEventFor(account.id, epoch)
                 checks++
             }
             val rtt = System.currentTimeMillis() - startMs
+            val finalStatus = event?.status ?: "Registering"
             val isSuccess = finalStatus == "Registered"
-
-            // Real SIP response code: onRegState persists it as
-            // lastResponseCode for this account. 0 means no SIP response was
-            // received at all — reported as 0, never synthesised as 200/400.
-            delay(200L)
-            val realCode = try {
-                RingivaDatabase.getInstance(appContext).sipAccountDao()
-                    .getAccountById(account.id)?.lastResponseCode ?: 0
-            } catch (_: Throwable) {
-                0
-            }
+            val realCode = event?.code ?: 0
 
             TestRegistrationReport(
                 success = isSuccess,
@@ -1330,13 +1443,14 @@ object SipEngine {
                 transport = account.transport,
                 errorMessage = if (isSuccess) {
                     null
-                } else if (!added) {
-                    lastCallError ?: "Registration ended in state: $finalStatus"
+                } else if (finalStatus == "Registering") {
+                    "No SIP response yet — registration still in progress; the account keeps retrying."
                 } else if (dns.error != null && resolvedIp == "Unresolved") {
                     "DNS resolution failed for $host: ${dns.error}"
                 } else {
                     "Registration ended in state: $finalStatus"
-                }
+                },
+                registrarUri = uri
             )
         }
 

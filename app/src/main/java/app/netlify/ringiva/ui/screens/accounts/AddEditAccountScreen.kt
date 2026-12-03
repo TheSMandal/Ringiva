@@ -43,6 +43,10 @@ fun AddEditAccountScreen(
     var registrar by remember { mutableStateOf(accountToEdit?.registrar ?: "") }
     var sipServer by remember { mutableStateOf(accountToEdit?.sipServer ?: "") }
     var sipPort by remember { mutableStateOf(accountToEdit?.sipPort?.toString() ?: "5060") }
+    // FIX (1.1.17): outbound proxy is now a visible, editable field. Before
+    // this fix no UI field wrote it, so a stale proxy could steer REGISTER
+    // to a dead destination while being invisible and uneditable.
+    var outboundProxy by remember { mutableStateOf(accountToEdit?.outboundProxy ?: "") }
     var displayName by remember { mutableStateOf(accountToEdit?.displayName ?: "") }
     var callerId by remember { mutableStateOf(accountToEdit?.callerId ?: "") }
     var transport by remember { mutableStateOf(accountToEdit?.transport ?: "UDP") }
@@ -265,6 +269,17 @@ fun AddEditAccountScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                // FIX (1.1.17): outbound proxy, surfaced. Empty means
+                // "no proxy — register directly to the SIP server".
+                OutlinedTextField(
+                    value = outboundProxy,
+                    onValueChange = { outboundProxy = it },
+                    label = { Text("Outbound Proxy (optional)") },
+                    placeholder = { Text("e.g. proxy.provider.com:5060 — leave empty for none") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 OutlinedTextField(
                     value = userAgent,
                     onValueChange = { userAgent = it },
@@ -315,7 +330,9 @@ fun AddEditAccountScreen(
                             authUsername = authUsername.ifBlank { sipUsername },
                             passwordEncrypted = KeystoreHelper.encrypt(password),
                             sipDomain = sipDomain,
+                            registrar = registrar.ifBlank { sipDomain },
                             sipServer = sipServer.ifBlank { sipDomain },
+                            outboundProxy = outboundProxy,
                             sipPort = sipPort.toIntOrNull() ?: 5060,
                             transport = transport,
                             regExpiry = regInterval.toIntOrNull() ?: 3600,
@@ -347,6 +364,7 @@ fun AddEditAccountScreen(
                             sipDomain = sipDomain,
                             registrar = registrar.ifBlank { sipDomain },
                             sipServer = sipServer.ifBlank { sipDomain },
+                            outboundProxy = outboundProxy,
                             sipPort = sipPort.toIntOrNull() ?: 5060,
                             displayName = displayName,
                             callerId = callerId,

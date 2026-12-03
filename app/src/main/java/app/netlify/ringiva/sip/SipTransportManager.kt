@@ -54,6 +54,18 @@ class SipTransportManager {
         }
     }
 
+    /**
+     * FIX (1.1.17, DialDuo parity): the transport id for [transportStr]
+     * (-1 when that transport was never created), so an account can be
+     * pinned to its transport via `sipConfig.transportId` instead of
+     * letting PJSIP pick one.
+     */
+    fun transportIdFor(transportStr: String): Int = when {
+        transportStr.uppercase().contains("TLS") -> tlsTransportId
+        transportStr.uppercase().contains("TCP") -> tcpTransportId
+        else -> udpTransportId
+    }
+
     fun closeTransports(ep: Endpoint, log: (String, Boolean) -> Unit) {
         if (udpTransportId != -1) {
             try { ep.transportClose(udpTransportId) } catch (e: Throwable) { log("close UDP transport failed: ${e.message}", true) }

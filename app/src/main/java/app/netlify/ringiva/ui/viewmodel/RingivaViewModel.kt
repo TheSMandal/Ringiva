@@ -399,13 +399,17 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     // Account Management
     fun saveAccount(account: SipAccountEntity) {
         viewModelScope.launch {
-            if (account.isDefault) {
+            // FIX (1.1.17): normalise before insert/update, so a divergent
+            // sipDomain/sipServer pair, an out-of-range port, or a stale
+            // outbound proxy can never be persisted again.
+            val acc = SipRegistrar.normalised(account)
+            if (acc.isDefault) {
                 db.sipAccountDao().clearDefaultFlags()
             }
-            if (account.id == 0L) {
-                db.sipAccountDao().insertAccount(account)
+            if (acc.id == 0L) {
+                db.sipAccountDao().insertAccount(acc)
             } else {
-                db.sipAccountDao().updateAccount(account)
+                db.sipAccountDao().updateAccount(acc)
             }
         }
     }
@@ -431,8 +435,14 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             _testReport.value = report
             _isTestingRegistration.value = false
 
-            // Update registration status in DB
-            val status = if (report.success) "Registered" else "Registration Failed"
+            // FIX (1.1.17): never overwrite a specific status with the
+            // generic "Registration Failed" — that hid the real reason
+            // ("Request Timeout", "Password Unreadable", …) behind the
+            // badge. And never touch the DB status while the attempt is
+            // still in flight ("Registering"): the live delegate owns the
+            // status then, and the test result is not terminal yet.
+            if (report.reasonPhrase == "Registering") return@launch
+            val status = if (report.success) "Registered" else report.reasonPhrase
             db.sipAccountDao().updateRegistrationStatus(
                 id = account.id,
                 status = status,

@@ -52,6 +52,11 @@ class SipAccountDelegate(
 
             SipEngine.setAccountStatus(accountId, statusStr)
 
+            // FIX (1.1.17): stamp this attempt's registration event so
+            // testRegistration can wait for the NEW delegate's onRegState
+            // (epoch-tracked) instead of a stale status.
+            SipEngine.recordRegEvent(accountId, statusStr, statusCode)
+
             // Persist registration status into Room database
             CoroutineScope(Dispatchers.IO).launch {
                 try {

@@ -75,6 +75,12 @@ fun TestRegistrationDialog(
                     ReportRow("SIP Status Code", "${report.statusCode} (${report.reasonPhrase})")
                     ReportRow("Handshake RTT", "${report.rttMs} ms")
                     ReportRow("Resolved Server IP", report.resolvedIp)
+                    // FIX (1.1.17): the registrar URI this attempt actually
+                    // registered to — so a stale/wrong host is visible here
+                    // without logcat, instead of hiding behind the resolved IP.
+                    if (report.registrarUri.isNotBlank()) {
+                        ReportRow("Registrar", report.registrarUri)
+                    }
                     ReportRow("Transport Protocol", report.transport)
                     if (report.serverBanner.isNotBlank()) {
                         ReportRow("SIP Server Banner", report.serverBanner)
