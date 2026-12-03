@@ -69,8 +69,10 @@ registration, calling, audio and call history on your phone.
 ## What's new in 1.1.21
 
 - **About section email updated** — the contact email shown in
-  Settings → About is now hello.ringiva@gmail.com. Installs over
-  v1.1.20 without uninstall.
+  Settings → About is now hello.ringiva@gmail.com.
+- **App icon is now properly round** — the header logo and the
+  launcher icon are a clean green circle, as they should be. Installs
+  over v1.1.20 without uninstall.
 
 ## What's new in 1.1.20
 
