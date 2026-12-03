@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.ringiva.data.entity.SipAccountEntity
+import app.netlify.ringiva.sip.SipEngine
 import app.netlify.ringiva.ui.components.UpdateAvailableDialog
 import app.netlify.ringiva.ui.components.VivoContactsIcon
 import app.netlify.ringiva.ui.components.VivoDialIcon
@@ -506,12 +507,22 @@ class MainActivity : ComponentActivity() {
     // the foreground (Fix 3): the account can go missing if the system
     // drops it, and SIP "Registered" alone does not bring it back.
     // Cheap no-op when it is already registered and enabled.
+    //
+    // FIX (1.1.22): also re-register SIP on every foreground. The
+    // diagnosis (ringiva-v1121-DOZE-DIAGNOSIS.md) proved that opening
+    // the app did nothing for dead incoming calls — the registration /
+    // NAT binding had lapsed while idle and no code path repaired it
+    // (only an outgoing call did). SipEngine refreshes only stale
+    // accounts and skips fresh or in-flight ones, so this is cheap.
     override fun onResume() {
         super.onResume()
         try {
             if (!app.netlify.ringiva.telecom.TelecomManagerHelper.isPhoneAccountRegistered(this)) {
                 app.netlify.ringiva.telecom.TelecomManagerHelper.registerPhoneAccount(this)
             }
+        } catch (_: Throwable) {}
+        try {
+            SipEngine.refreshRegistrationOnForeground()
         } catch (_: Throwable) {}
     }
 }

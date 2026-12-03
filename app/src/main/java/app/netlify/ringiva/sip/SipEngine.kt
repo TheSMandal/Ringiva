@@ -586,6 +586,73 @@ object SipEngine {
     }
 
     /**
+     * Last onRegState event time (ms) for an account, or null when no
+     * registration event has been seen in this process. Read by the
+     * foreground refresh so a stale registration can be detected
+     * without trusting the DB badge.
+     */
+    internal fun lastRegEventMs(accountId: Long): Long? = regEvents[accountId]?.atMs
+
+    /** Last onRegState status for an account, or null when unseen. */
+    internal fun lastRegStatus(accountId: Long): String? = regEvents[accountId]?.status
+
+    /**
+     * FIX (1.1.22): re-register SIP on every foreground when the
+     * registration is stale. Called from MainActivity.onResume().
+     *
+     * The diagnosis (ringiva-v1121-DOZE-DIAGNOSIS.md) proved why
+     * opening the app did not fix dead incoming calls: onResume
+     * re-registered only the Telecom account, SipEngine.init()
+     * early-returns when the endpoint exists, and
+     * reRegisterAllAccounts() had no caller on foreground — while the
+     * DB badge kept saying "Registered" from a previous process.
+     * Only an outgoing call repaired the path (its outbound UDP
+     * INVITE re-created the NAT binding).
+     *
+     * This is the repair trigger that was missing: for every loaded
+     * (enabled — "Stay registered" ON) account whose last onRegState
+     * is stale per RegistrationHealthPolicy (or never happened in
+     * this process), force a re-REGISTER. The badge is first written
+     * "Registering" — in memory and in the DB — so it never shows a
+     * stale "Registered" while the fresh REGISTER is unanswered;
+     * onRegState overwrites it with the real outcome as soon as the
+     * server answers. Accounts with a fresh event, or with a
+     * REGISTER already in flight, are left alone (PJSIP's own 90 s
+     * refresh is running for them). No-op when the engine has no
+     * accounts loaded. Safe to call on any thread; runs on the
+     * PJSIP thread.
+     */
+    fun refreshRegistrationOnForeground() {
+        runOnPjsipThread {
+            registerCurrentThreadEx()
+            val now = System.currentTimeMillis()
+            accountMap.forEach { (id, delegate) ->
+                val event = regEvents[id]
+                if (!app.netlify.ringiva.service.RegistrationHealthPolicy
+                        .shouldReRegisterOnForeground(event?.atMs, event?.status, now)
+                ) {
+                    return@forEach
+                }
+                // Honest badge first: never keep showing a stale
+                // "Registered" while the fresh REGISTER is unanswered.
+                setAccountStatus(id, "Registering")
+                engineScope.launch {
+                    try {
+                        RingivaDatabase.getInstance(appContext).sipAccountDao()
+                            .updateRegistrationStatus(id, "Registering", "", 0, now)
+                    } catch (_: Throwable) {}
+                }
+                try {
+                    delegate.setRegistration(true)
+                    SipLogger.log(TAG, "Foreground refresh: re-registration requested for account $id (last event ${event?.status} @ ${event?.atMs})")
+                } catch (e: Throwable) {
+                    SipLogger.log(TAG, "Foreground refresh failed for account $id: ${e.message}", true)
+                }
+            }
+        }
+    }
+
+    /**
      * Full engine rebuild after a network-interface switch (Wi-Fi <->
      * cellular). A bare re-REGISTER is not enough: the transports stay
      * bound to the old interface/IP, so registration can die after a

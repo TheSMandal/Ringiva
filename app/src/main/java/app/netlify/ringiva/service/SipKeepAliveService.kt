@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.netlify.ringiva.MainActivity
 import app.netlify.ringiva.R
+import app.netlify.ringiva.sip.SipWakeLockManager
 
 /**
  * Persistent foreground service that keeps the Ringiva process — and
@@ -48,12 +49,30 @@ class SipKeepAliveService : Service() {
         const val ACTION_KEEP_ALIVE = KeepAliveRestartPolicy.ACTION_KEEP_ALIVE
 
         /**
+         * Heartbeat action (FIX 1.1.22): a self-re-arming alarm that
+         * re-registers SIP every 15 minutes and re-arms itself and
+         * the watchdog, so an idle kill after the first one still
+         * gets a revival. Delivered to this service, like the
+         * watchdog alarm.
+         */
+        const val ACTION_HEARTBEAT = "app.netlify.ringiva.action.HEARTBEAT"
+
+        /**
          * Watchdog delay after the task is swiped away — see
          * KeepAliveRestartPolicy (pure, unit-tested). Kept as a
          * companion alias so callers read it off the service.
          */
         const val WATCHDOG_DELAY_MS = KeepAliveRestartPolicy.WATCHDOG_DELAY_MS
         private const val WATCHDOG_REQUEST_CODE = 1003
+        private const val HEARTBEAT_REQUEST_CODE = 1004
+
+        /**
+         * Heartbeat cadence — see RegistrationHealthPolicy (pure,
+         * unit-tested). 15 minutes is the Doze limit for
+         * setAndAllowWhileIdle alarms (1 per 15 min per app); any
+         * shorter interval is silently deferred by the OS anyway.
+         */
+        const val HEARTBEAT_INTERVAL_MS = RegistrationHealthPolicy.HEARTBEAT_INTERVAL_MS
 
         /**
          * Pure restart decision (FIX 1.1.20), delegated to the
@@ -119,6 +138,55 @@ class SipKeepAliveService : Service() {
             }
         }
 
+        private fun heartbeatIntent(context: Context): PendingIntent {
+            val intent = Intent(context, SipKeepAliveService::class.java).apply {
+                action = ACTION_HEARTBEAT
+            }
+            return PendingIntent.getService(
+                context, HEARTBEAT_REQUEST_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        /**
+         * FIX (1.1.22): recurring heartbeat. A self-re-arming
+         * setAndAllowWhileIdle alarm every 15 minutes (the Doze
+         * limit — one such alarm per 15 min per app) that
+         * re-registers SIP and re-arms itself and the watchdog, so
+         * a second, third or tenth idle kill still gets a revival —
+         * the v1.1.20 watchdog was one-shot and covered only the
+         * first kill. Inexact on purpose, like the watchdog: it
+         * needs no SCHEDULE_EXACT_ALARM permission (which on
+         * Android 12+ needs the user to grant "Alarms & reminders"
+         * in Settings) and still fires in Doze. Gated on the
+         * Settings → Notifications background-service switch, like
+         * everything else here: OFF means no heartbeat.
+         */
+        private fun scheduleHeartbeat(context: Context) {
+            if (!isKeepAliveEnabled(context)) return
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + HEARTBEAT_INTERVAL_MS,
+                    heartbeatIntent(context)
+                )
+                Log.i(TAG, "Keep-alive heartbeat scheduled in ${HEARTBEAT_INTERVAL_MS}ms")
+            } catch (e: Throwable) {
+                Log.w(TAG, "Keep-alive heartbeat schedule failed: ${e.message}")
+            }
+        }
+
+        private fun cancelHeartbeat(context: Context) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                am.cancel(heartbeatIntent(context))
+            } catch (_: Throwable) {
+            }
+        }
+
         /**
          * True while this service is alive in this process. Read by
          * the Reliable Incoming Calls center — a real state, not a
@@ -171,9 +239,30 @@ class SipKeepAliveService : Service() {
         isRunning = true
         // The service is alive: no watchdog restart is needed.
         cancelWatchdog(this)
+        // FIX (1.1.22): arm the recurring heartbeat so an idle kill
+        // after the first one still gets a revival, and hold the
+        // partial CPU wake lock while the service runs (it only
+        // helps together with the battery-optimization whitelist —
+        // which the user has granted — because Doze ignores wake
+        // locks for non-whitelisted apps; the lock is re-acquired on
+        // every heartbeat, so its 1 h timeout never leaves the
+        // service unprotected).
+        try {
+            wakeLockManager = SipWakeLockManager(this)
+            wakeLockManager?.acquireCpuWakeLock()
+        } catch (_: Throwable) {}
+        scheduleHeartbeat(this)
         createChannel()
         startForegroundWithType(buildNotification())
     }
+
+    /**
+     * FIX (1.1.22): the CPU wake lock held while this service runs.
+     * Created in onCreate, released in onDestroy. Null when
+     * construction failed — the service still works, just without
+     * the lock.
+     */
+    private var wakeLockManager: SipWakeLockManager? = null
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -234,9 +323,37 @@ class SipKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // START_STICKY: if the system kills the service for memory, it
-        // restarts it (without the intent) and onCreate re-enters the
-        // foreground, so SIP registration survives.
+        // FIX (1.1.22): heartbeat fire. The alarm is the repair
+        // trigger that was missing while the phone idles: re-register
+        // SIP (re-opens the NAT binding the way an outgoing call
+        // does), renew the CPU wake lock, and re-arm both the
+        // heartbeat and the watchdog so the loop never ends after a
+        // single kill. START_STICKY: if the system kills the service
+        // for memory, it restarts it (without the intent) and
+        // onCreate re-enters the foreground, so SIP registration
+        // survives.
+        if (intent?.action == ACTION_HEARTBEAT) {
+            try {
+                if (isKeepAliveEnabled(this)) {
+                    app.netlify.ringiva.sip.SipEngine.reRegisterAllAccounts()
+                    try {
+                        wakeLockManager?.acquireCpuWakeLock()
+                    } catch (_: Throwable) {}
+                    scheduleHeartbeat(this)
+                    scheduleWatchdog(this)
+                    Log.i(TAG, "Keep-alive heartbeat: re-registered, heartbeat + watchdog re-armed")
+                } else {
+                    // Switch was turned OFF since the alarm was set:
+                    // stop the loop instead of reviving anything.
+                    cancelHeartbeat(this)
+                    Log.i(TAG, "Keep-alive heartbeat skipped: background service is off in Settings")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Keep-alive heartbeat failed: ${t.message}")
+                // Still re-arm: one failed beat must not end the loop.
+                try { scheduleHeartbeat(this) } catch (_: Throwable) {}
+            }
+        }
         return START_STICKY
     }
 
@@ -259,6 +376,10 @@ class SipKeepAliveService : Service() {
             if (shouldRestartAfterTaskRemoved(isKeepAliveEnabled(this))) {
                 start(this)
                 scheduleWatchdog(this)
+                // FIX (1.1.22): also arm the heartbeat, so the revived
+                // service keeps its recurring repair loop even if its
+                // onCreate scheduling is ever missed.
+                scheduleHeartbeat(this)
             } else {
                 Log.i(TAG, "Keep-alive restart after task removal skipped: background service is off in Settings")
             }
@@ -270,6 +391,14 @@ class SipKeepAliveService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        // Explicit stop (the user turned the background-service
+        // switch OFF): the repair loop must stop too — cancel the
+        // heartbeat and release the wake lock. A process kill does
+        // not run onDestroy, so a killed process keeps its pending
+        // heartbeat/watchdog alarms, which is what revives it.
+        try { cancelHeartbeat(this) } catch (_: Throwable) {}
+        try { wakeLockManager?.releaseCpuWakeLock() } catch (_: Throwable) {}
+        wakeLockManager = null
         super.onDestroy()
     }
 

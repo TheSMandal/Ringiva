@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.22](#whats-new-in-1122)
 - [What's new in 1.1.21](#whats-new-in-1121)
 - [What's new in 1.1.20](#whats-new-in-1120)
 - [What's new in 1.1.19](#whats-new-in-1119)
@@ -65,6 +66,19 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.22
+
+- **Incoming calls now survive the phone sitting idle in a pocket.**
+  The SIP registration used to lapse while the phone idled and nothing
+  repaired it — not even opening the app; only placing an outgoing call
+  brought incoming calls back. Now the app re-registers on every
+  foreground, and a recurring heartbeat re-registers every 15 minutes
+  and re-arms the watchdog, so a second or tenth idle kill is revived
+  just like the first. The account badge also stops showing a stale
+  "Registered": it shows "Registering" until the server answers.
+  No new permissions, no UI changes. Installs over v1.1.21 without
+  uninstall.
 
 ## What's new in 1.1.21
 
