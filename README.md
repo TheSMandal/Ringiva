@@ -75,7 +75,10 @@ registration, calling, audio and call history on your phone.
   and opens the system installer; Cancel only dismisses that showing,
   and the popup returns on the next launch until the app is updated.
   The popup follows the app's theme (dark in dark mode, light in light
-  mode). Installs over v1.1.17 without uninstall.
+  mode). Settings also has a "Check for updates" entry that runs the
+  same check on demand — it shows the same popup when a newer version
+  exists, or a brief "You're on the latest version" message when the
+  app is already up to date. Installs over v1.1.17 without uninstall.
 
 ## What's new in 1.1.17
 

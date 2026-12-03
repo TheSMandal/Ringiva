@@ -68,6 +68,18 @@ fun SettingsScreen(
     val ringtoneConfig by viewModel.preferences.ringtoneConfig.collectAsState()
     val settingsContext = LocalContext.current
 
+    // Manual "Check for updates" (1.1.18): runs the same GitHub check
+    // as the launch flow. A newer version opens the same update
+    // popup; up-to-date / offline surfaces one brief Toast instead.
+    val manualCheckInProgress by viewModel.manualCheckInProgress.collectAsState()
+    val manualCheckMessage by viewModel.manualCheckMessage.collectAsState()
+    LaunchedEffect(manualCheckMessage) {
+        manualCheckMessage?.let {
+            android.widget.Toast.makeText(settingsContext, it, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.consumeManualCheckMessage()
+        }
+    }
+
     // 1. Essential User-Friendly Categories
     // FIX 4 (main list): every row's 40dp circle carries a REAL
     // matching icon — never an empty circle or a lone dot.
@@ -206,6 +218,18 @@ fun SettingsScreen(
             icon = Icons.Default.Info,
             keywords = listOf("about", "developer", "samim", "mandal", "email", "github", "twitter", "version", "licenses"),
             action = onNavigateToAbout
+        )
+    }
+
+    // 4. Manual update check (1.1.18) — same check + popup as the
+    // launch flow. Subtitle flips to "Checking…" while the check runs.
+    val checkUpdatesItem = remember(manualCheckInProgress) {
+        SettingsItem(
+            title = "Check for updates",
+            subtitle = if (manualCheckInProgress) "Checking for updates…" else "Check for a newer version of Ringiva",
+            icon = Icons.Default.SystemUpdate,
+            keywords = listOf("update", "updates", "version", "upgrade", "new version", "check"),
+            action = { viewModel.checkForUpdateManual() }
         )
     }
 
@@ -488,7 +512,9 @@ fun SettingsScreen(
 
             // About Category
             if (!isSearching || aboutItem.title.contains(searchQuery, ignoreCase = true) ||
-                aboutItem.keywords.any { it.contains(searchQuery, ignoreCase = true) }
+                aboutItem.keywords.any { it.contains(searchQuery, ignoreCase = true) } ||
+                checkUpdatesItem.title.contains(searchQuery, ignoreCase = true) ||
+                checkUpdatesItem.keywords.any { it.contains(searchQuery, ignoreCase = true) }
             ) {
                 item(key = "about_section") {
                     Column {
@@ -501,6 +527,11 @@ fun SettingsScreen(
                             modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
                         )
                         SettingsItemRow(item = aboutItem)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline,
+                            thickness = 1.dp
+                        )
+                        SettingsItemRow(item = checkUpdatesItem)
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outline,
                             thickness = 1.dp

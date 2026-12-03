@@ -719,6 +719,54 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Manual "Check for updates" from Settings (1.1.18). The SAME
+     *  check and the SAME popup as the launch flow — no second
+     *  updater. Only the outcome reporting differs: when there is no
+     *  newer version, or the check cannot reach GitHub, the Settings
+     *  screen shows one brief message (a Toast) instead of staying
+     *  silent. The in-progress flag drives the row's "Checking…"
+     *  subtitle and is always cleared — no stuck spinner, even when
+     *  the check fails. */
+    private val _manualCheckInProgress = MutableStateFlow(false)
+    val manualCheckInProgress: StateFlow<Boolean> = _manualCheckInProgress.asStateFlow()
+
+    private val _manualCheckMessage = MutableStateFlow<String?>(null)
+    val manualCheckMessage: StateFlow<String?> = _manualCheckMessage.asStateFlow()
+
+    fun consumeManualCheckMessage() {
+        _manualCheckMessage.value = null
+    }
+
+    fun checkForUpdateManual() {
+        if (_updatePrompt.value != null) return // Popup already showing.
+        if (_manualCheckInProgress.value) return // Already checking.
+        viewModelScope.launch(Dispatchers.IO) {
+            _manualCheckInProgress.value = true
+            try {
+                val release = UpdateChecker.fetchLatestRelease()
+                if (release == null) {
+                    _manualCheckMessage.value =
+                        "Couldn't check for updates. Check your connection and try again."
+                    return@launch
+                }
+                if (!UpdateChecker.isNewerVersion(release.tag, BuildConfig.VERSION_NAME)) {
+                    _manualCheckMessage.value = "You're on the latest version"
+                    return@launch
+                }
+                _updatePrompt.value = UpdatePrompt(
+                    versionName = release.versionName,
+                    changelog = release.changelog,
+                    apkUrl = release.apkUrl
+                )
+            } catch (_: Throwable) {
+                _manualCheckMessage.value =
+                    "Couldn't check for updates. Check your connection and try again."
+            } finally {
+                _manualCheckInProgress.value = false
+            }
+        }
+    }
+
     /** Cancel only dismisses this showing; the next launch checks again. */
     fun dismissUpdatePrompt() {
         updateDownloadJob?.cancel()
