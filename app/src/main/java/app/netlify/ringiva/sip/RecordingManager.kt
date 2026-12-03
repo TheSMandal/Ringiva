@@ -29,6 +29,12 @@ object RecordingManager {
 
     fun isRecordingActive(): Boolean = currentRecorder != null
 
+    /** Elapsed recording time in milliseconds, or 0 when no recording is active. */
+    fun recordingElapsedMs(): Long = synchronized(this) {
+        if (currentRecorder == null || recordingStartTimeMs <= 0L) 0L
+        else (System.currentTimeMillis() - recordingStartTimeMs).coerceAtLeast(0L)
+    }
+
     /**
      * Connects live call audio to the recorder. Call this when the
      * media bridge is (re)built AND when recording starts mid-call.

@@ -36,6 +36,7 @@ import app.netlify.ringiva.data.preferences.CallScreenConfig
 import app.netlify.ringiva.data.preferences.EndButtonStyle
 import app.netlify.ringiva.sip.ActiveCallSession
 import app.netlify.ringiva.sip.CallState
+import app.netlify.ringiva.sip.formatRecordingElapsed
 import app.netlify.ringiva.ui.components.DialPadView
 import app.netlify.ringiva.ui.theme.RingivaCallRed
 import app.netlify.ringiva.ui.theme.RingivaGreen
@@ -49,7 +50,10 @@ private data class ControlItem(
     val isActive: Boolean,
     val activeColor: Color,
     val onClick: () -> Unit,
-    val onLongClick: (() -> Unit)? = null
+    val onLongClick: (() -> Unit)? = null,
+    // Optional small line under the label (1.1.18: the live recording
+    // elapsed time under "Stop Rec", shown only while recording).
+    val subLabel: String? = null
 )
 
 @Composable
@@ -156,7 +160,11 @@ fun ActiveCallScreen(
                 label = if (session.isRecording) "Stop Rec" else "Record",
                 isActive = session.isRecording,
                 activeColor = RingivaCallRed,
-                onClick = { viewModel.toggleRecording() }
+                onClick = { viewModel.toggleRecording() },
+                // FIX (1.1.18): while recording, the elapsed recording
+                // time (mm:ss, ticking live with the call timer) shows
+                // under "Stop Rec". Nothing shows when not recording.
+                subLabel = if (session.isRecording) formatRecordingElapsed(session.recordingDurationMs) else null
             )
             CallControl.CONTACTS -> ControlItem(
                 control = control,
@@ -224,35 +232,6 @@ fun ActiveCallScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 16.dp)
             ) {
-                // Recording Badge Indicator if active
-                if (session.isRecording) {
-                    Surface(
-                        shape = CircleShape,
-                        color = RingivaCallRed.copy(alpha = 0.2f),
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(RingivaCallRed)
-                            )
-                            Text(
-                                text = "RECORDING",
-                                color = RingivaCallRed,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
-                            )
-                        }
-                    }
-                }
-
                 // Account Banner if enabled
                 if (screenConfig.showAccountBanner && session.accountName.isNotBlank()) {
                     Text(
@@ -788,6 +767,15 @@ private fun ControlCircleButton(
             fontSize = 12.sp,
             fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Medium
         )
+        // 1.1.18: live recording elapsed time under "Stop Rec".
+        if (item.subLabel != null) {
+            Text(
+                text = item.subLabel,
+                color = item.activeColor,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 
@@ -836,6 +824,17 @@ private fun ControlPillButton(
                 fontSize = 11.sp,
                 fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Medium
             )
+            // 1.1.18: live recording elapsed time under "Stop Rec".
+            // Inside the red pill the timer is white (contentColor),
+            // like the label above it.
+            if (item.subLabel != null) {
+                Text(
+                    text = item.subLabel,
+                    color = contentColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }

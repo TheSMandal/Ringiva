@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.17-22c55e.svg" alt="Version 1.1.17" />
+  <img src="https://img.shields.io/badge/version-1.1.18-22c55e.svg" alt="Version 1.1.18" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.18](#whats-new-in-1118)
 - [What's new in 1.1.17](#whats-new-in-1117)
 - [What's new in 1.1.16](#whats-new-in-1116)
 - [What's new in 1.1.15](#whats-new-in-1115)
@@ -61,6 +62,14 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.18
+
+- **The top "RECORDING" pill on the call screen is gone** — recording is
+  now shown only where it is used: a live recording timer (mm:ss) under
+  the "Stop Rec" button, ticking every second while recording runs, and
+  hidden when recording is off. Nothing else on the call screen changed.
+  Installs over v1.1.17 without uninstall.
 
 ## What's new in 1.1.17
 

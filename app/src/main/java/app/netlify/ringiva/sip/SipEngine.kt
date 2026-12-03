@@ -1343,7 +1343,16 @@ object SipEngine {
                 if (session.state == CallState.CONNECTED) {
                     val connectTime = if (session.connectTimeMs > 0L) session.connectTimeMs else System.currentTimeMillis()
                     val dur = ((System.currentTimeMillis() - connectTime) / 1000L).coerceAtLeast(0L)
-                    _activeCall.value = session.copy(durationSeconds = dur)
+                    _activeCall.value = session.copy(
+                        durationSeconds = dur,
+                        // FIX (1.1.18): the in-call screen shows a live
+                        // recording timer under Stop Rec. The field
+                        // existed on the session but was never written,
+                        // so it always read 0. Fill it from the
+                        // recorder's real start time on the same 1 s
+                        // tick as the call timer; 0 when not recording.
+                        recordingDurationMs = if (session.isRecording) RecordingManager.recordingElapsedMs() else 0L
+                    )
                 }
             }
         }
