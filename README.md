@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.21](#whats-new-in-1121)
 - [What's new in 1.1.20](#whats-new-in-1120)
 - [What's new in 1.1.19](#whats-new-in-1119)
 - [What's new in 1.1.18](#whats-new-in-1118)
@@ -64,6 +65,12 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.21
+
+- **About section email updated** — the contact email shown in
+  Settings → About is now hello.ringiva@gmail.com. Installs over
+  v1.1.20 without uninstall.
 
 ## What's new in 1.1.20
 

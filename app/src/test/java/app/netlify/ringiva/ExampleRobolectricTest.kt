@@ -28,7 +28,7 @@ class ExampleRobolectricTest {
     assertEquals("Ringiva", DeveloperConfig.APP_NAME)
     assertEquals("Samim Mandal", DeveloperConfig.DEVELOPER_NAME)
     assertEquals("@thesamimmandal", DeveloperConfig.DEVELOPER_HANDLE)
-    assertEquals("VoIPhoneapp@gmail.com", DeveloperConfig.DEVELOPER_EMAIL)
+    assertEquals("hello.ringiva@gmail.com", DeveloperConfig.DEVELOPER_EMAIL)
   }
 
   @Test

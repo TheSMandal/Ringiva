@@ -5,7 +5,7 @@ package app.netlify.ringiva
  * As per master specification:
  * Developer: Samim Mandal
  * Handle: @thesamimmandal
- * Email: VoIPhoneapp@gmail.com
+ * Email: hello.ringiva@gmail.com
  * Brand: Ringiva
  */
 object DeveloperConfig {
@@ -18,8 +18,8 @@ object DeveloperConfig {
 
     const val DEVELOPER_NAME = "Samim Mandal"
     const val DEVELOPER_HANDLE = "@TheSamimMandal"
-    const val DEVELOPER_EMAIL = "VoIPhoneapp@gmail.com"
-    const val DEVELOPER_EMAIL_MAILTO = "mailto:VoIPhoneapp@gmail.com"
+    const val DEVELOPER_EMAIL = "hello.ringiva@gmail.com"
+    const val DEVELOPER_EMAIL_MAILTO = "mailto:hello.ringiva@gmail.com"
     const val COPYRIGHT = "© Samim Mandal"
 
     const val FACEBOOK_URL = "https://www.facebook.com/TheSamimMandal"
