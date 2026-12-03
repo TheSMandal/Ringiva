@@ -105,7 +105,9 @@ object SipEngine {
      * stamps its event with the current epoch; the test waits for an event
      * carrying the epoch of ITS attempt only.
      */
-    private data class RegEvent(val epoch: Int, val status: String, val code: Int, val atMs: Long)
+    // NB: internal (not private) because the internal regEventFor()
+    // exposes it as its return type.
+    internal data class RegEvent(val epoch: Int, val status: String, val code: Int, val atMs: Long)
     private val regEpoch = ConcurrentHashMap<Long, Int>()
     private val regEvents = ConcurrentHashMap<Long, RegEvent>()
 
