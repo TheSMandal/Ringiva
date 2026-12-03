@@ -236,7 +236,12 @@ fun KeypadScreen(
                                         result = result,
                                         isDarkTheme = isDarkTheme,
                                         onClick = {
-                                            viewModel.makeCall(result.dialNumber, result.callName)
+                                            // FIX (1.1.19): tapping a suggestion
+                                            // fills the FULL number into the dial
+                                            // field — it does NOT call at once.
+                                            // The user then presses Call to dial
+                                            // exactly what the field shows.
+                                            viewModel.setEnteredNumber(result.dialNumber)
                                         }
                                     )
                                 }
@@ -521,9 +526,20 @@ fun KeypadScreen(
                                     modifier = Modifier
                                         .size(width = 184.dp, height = 37.dp)
                                         .clickable {
+                                            // FIX (1.1.19): the call target name
+                                            // comes from an EXACT same-number
+                                            // match only. Before this fix the
+                                            // first substring suggestion's name
+                                            // was passed, so dialling partial
+                                            // digits "9775" showed contact
+                                            // "Rumi" (saved 9775675823) as the
+                                            // call target. exactMatchName
+                                            // returns "" for a partial dial.
+                                            // The call always dials exactly
+                                            // what the number field shows.
                                             viewModel.makeCall(
                                                 numberOrUri = enteredNumber,
-                                                name = matchingContacts.firstOrNull()?.name ?: ""
+                                                name = viewModel.exactMatchName(enteredNumber)
                                             )
                                         }
                                         .testTag("dialer_call_button")

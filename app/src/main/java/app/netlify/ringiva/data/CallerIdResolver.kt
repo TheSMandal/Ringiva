@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Provides instant O(1) in-memory resolution for SIP signaling threads and dialpad typing,
  * with graceful fallback to Android Contacts Provider.
  */
-class CallerIdResolver private constructor(private val appContext: Context) {
+class CallerIdResolver private constructor(private val appContext: Context?) {
 
     private val contactsByLast10 = ConcurrentHashMap<String, ContactEntity>()
     private val contactsByLast7 = ConcurrentHashMap<String, ContactEntity>()
@@ -34,6 +34,16 @@ class CallerIdResolver private constructor(private val appContext: Context) {
                 INSTANCE ?: CallerIdResolver(context.applicationContext).also { INSTANCE = it }
             }
         }
+
+        /**
+         * Test-only: a resolver with no Android context. Only the
+         * in-memory index lookups are valid on it (resolveExact,
+         * validatedCallName, findMatchesForDialpad) — the device
+         * lookup and PhoneNumberUtils.compare paths need a real
+         * context and must not be used. Production always goes
+         * through getInstance(), so appContext is never null there.
+         */
+        fun forTest(): CallerIdResolver = CallerIdResolver(null)
     }
 
     /**
@@ -121,6 +131,67 @@ class CallerIdResolver private constructor(private val appContext: Context) {
     }
 
     /**
+     * FIX (1.1.19): STRICT same-number match, for the OUTGOING call target
+     * only. `resolve()` is deliberately loose (substring-style last-7 and
+     * PhoneNumberUtils.compare) because incoming CLIP is a complete number
+     * from the network. A user-typed partial dial must NEVER resolve to a
+     * contact: typing "9775" must not return the contact saved as
+     * "9775675823". Rules: exact digit equality; or both sides >= 10 digits
+     * with equal last 10 (national vs +country-code form); or one leading
+     * national trunk '0' stripped. SIP URI only by exact user@domain.
+     * Never substring, never last-7, never PhoneNumberUtils.compare.
+     */
+    fun resolveExact(rawInput: String?): ContactEntity? {
+        if (rawInput.isNullOrBlank()) return null
+        val trimmed = rawInput.trim()
+
+        // 1. SIP URI: exact user@domain only.
+        val cleanUri = trimmed.lowercase().removePrefix("sip:").removePrefix("sips:").substringBefore(";")
+        if (cleanUri.contains("@")) {
+            contactsBySipUri[cleanUri]?.let { return it }
+            return null
+        }
+
+        val userPart = SipUriUtils.extractUserOrNumber(trimmed)
+        if (userPart.isBlank()) return null
+        val digits = userPart.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+
+        // 2. Exact digit equality.
+        contactsByFullDigits[digits]?.let { return it }
+
+        // 3. Both sides >= 10 digits with equal last 10
+        // (national number vs +country-code form).
+        if (digits.length >= 10) {
+            contactsByLast10[digits.takeLast(10)]?.let { return it }
+        }
+
+        // 4. One leading national trunk '0' stripped.
+        if (digits.startsWith("0") && digits.length > 1) {
+            val stripped = digits.removePrefix("0")
+            contactsByFullDigits[stripped]?.let { return it }
+            if (stripped.length >= 10) {
+                contactsByLast10[stripped.takeLast(10)]?.let { return it }
+            }
+        }
+
+        return null
+    }
+
+    /**
+     * FIX (1.1.19): the name that may be shown as the call target for
+     * [numberOrUri]. A claimed name survives only when it is the exact
+     * match's name; otherwise the exact match's name, else "". A partial
+     * dial ("9775" vs saved "9775675823") resolves to no contact, so no
+     * name is ever shown for it — even when the caller passed one in.
+     */
+    fun validatedCallName(numberOrUri: String, claimedName: String): String {
+        val exact = resolveExact(numberOrUri) ?: return ""
+        if (claimedName.isNotBlank() && exact.name == claimedName) return claimedName
+        return exact.name
+    }
+
+    /**
      * Matches user input against contacts for Dialpad T9 and substring matching.
      */
     fun findMatchesForDialpad(query: String, limit: Int = 3): List<ContactEntity> {
@@ -161,6 +232,8 @@ class CallerIdResolver private constructor(private val appContext: Context) {
     fun queryDevicePhoneLookup(number: String): ContactEntity? {
         val clean = SipUriUtils.extractUserOrNumber(number)
         if (clean.isBlank()) return null
+        // Test-only resolvers (forTest()) have no context.
+        val ctx = appContext ?: return null
 
         try {
             val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(clean))
@@ -169,7 +242,7 @@ class CallerIdResolver private constructor(private val appContext: Context) {
                 ContactsContract.PhoneLookup.DISPLAY_NAME,
                 ContactsContract.PhoneLookup.NUMBER
             )
-            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            ctx.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
                     val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)

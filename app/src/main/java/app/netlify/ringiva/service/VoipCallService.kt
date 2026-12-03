@@ -56,6 +56,15 @@ class VoipCallService : Service() {
         const val CHANNEL_SILENT_CALLS = "voiphone_silent_calls"
         const val NOTIFICATION_ID_CALL = 1001
 
+        // FIX (1.1.19): set by the start helpers — whether this start
+        // must enter the foreground (and post a notification) or may
+        // run as a plain background service with no notification at
+        // all. EXTRA_FOREGROUND_MINIMAL marks the fallback start (a
+        // background start Android refused): the service must then
+        // post one minimal silent notification — the platform minimum.
+        const val EXTRA_FOREGROUND = "app.netlify.ringiva.EXTRA_FOREGROUND"
+        const val EXTRA_FOREGROUND_MINIMAL = "app.netlify.ringiva.EXTRA_FOREGROUND_MINIMAL"
+
         const val ACTION_START_CALL = "app.netlify.ringiva.action.START_CALL"
         const val ACTION_INCOMING_CALL = "app.netlify.ringiva.action.INCOMING_CALL"
         const val ACTION_ANSWER = "app.netlify.ringiva.action.ANSWER"
@@ -64,21 +73,72 @@ class VoipCallService : Service() {
         const val ACTION_MUTE = "app.netlify.ringiva.action.MUTE"
         const val ACTION_SPEAKER = "app.netlify.ringiva.action.SPEAKER"
 
+        /**
+         * FIX (1.1.19): how the call service is started depends on the
+         * Settings → Notifications switches. When the notification for
+         * this call is ON (default), startForegroundService exactly as
+         * before. When it is OFF, try a plain background startService
+         * — allowed while the app is in the foreground or already has
+         * a foreground service running (e.g. the keep-alive service) —
+         * so no notification is posted at all. If Android refuses the
+         * background start (IllegalStateException), fall back to a
+         * foreground start and the service posts one minimal silent
+         * notification (the platform minimum); the full-screen call
+         * still arrives via the direct overlay launch.
+         */
+        private fun startCallService(context: Context, intent: Intent, wantForeground: Boolean) {
+            if (wantForeground) {
+                intent.putExtra(EXTRA_FOREGROUND, true)
+                intent.putExtra(EXTRA_FOREGROUND_MINIMAL, false)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to start call service (foreground): ${e.message}", e)
+                }
+                return
+            }
+            intent.putExtra(EXTRA_FOREGROUND, false)
+            intent.putExtra(EXTRA_FOREGROUND_MINIMAL, false)
+            try {
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                Log.i(TAG, "Background call-service start refused; falling back to foreground with a minimal notification")
+                intent.putExtra(EXTRA_FOREGROUND, true)
+                intent.putExtra(EXTRA_FOREGROUND_MINIMAL, true)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        context.startForegroundService(intent)
+                    } else {
+                        context.startService(intent)
+                    }
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Failed to start call service (foreground fallback): ${e.message}", e)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to start call service (background): ${e.message}", e)
+            }
+        }
+
         fun startServiceForOutgoingCall(context: Context, number: String, name: String) {
             val intent = Intent(context, VoipCallService::class.java).apply {
                 action = ACTION_START_CALL
                 putExtra("number", number)
                 putExtra("name", name)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to start service for outgoing call: ${e.message}", e)
+            // FIX (1.1.19): foreground only when the active-call
+            // notification is ON (default). When OFF the service runs
+            // in the background with no notification at all.
+            val wantForeground = try {
+                app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+                    .notificationConfig.value.activeCall
+            } catch (_: Throwable) {
+                true
             }
+            startCallService(context, intent, wantForeground)
         }
 
         fun startServiceForIncomingCall(
@@ -98,15 +158,21 @@ class VoipCallService : Service() {
                 putExtra("accountName", accountName)
                 putExtra("dnd_silenced", silenced)
             }
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to start service for incoming call: ${e.message}", e)
+            // FIX (1.1.19): foreground only when this call's
+            // notification is ON (default): the incoming-call switch
+            // for a normal call, the silenced-call switch for a
+            // DND-silenced one. When OFF the service runs in the
+            // background with no notification at all; the full-screen
+            // call still arrives via the direct overlay launch and
+            // the Telecom report (both independent of notifications).
+            val wantForeground = try {
+                val cfg = app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+                    .notificationConfig.value
+                if (silenced) cfg.silencedCall else cfg.incomingCall
+            } catch (_: Throwable) {
+                true
             }
+            startCallService(context, intent, wantForeground)
         }
     }
 
@@ -117,11 +183,55 @@ class VoipCallService : Service() {
         audioRouteManager = AudioRouteManager(this)
         createNotificationChannels()
 
-        // Critical: call startForeground immediately in onCreate() to satisfy Android's 5s FGS timeout
-        val initialNotif = buildActiveCallNotification("Ringiva", "SIP Call Service", 0, false)
-        safeStartForeground(initialNotif, false)
-
+        // FIX (1.1.19): no startForeground here any more. Whether the
+        // service runs in the foreground is decided by the start
+        // helpers (EXTRA_FOREGROUND, from the Settings → Notifications
+        // switches) and applied in onStartCommand, which follows
+        // immediately — still well inside Android's 5 s foreground
+        // timeout. Starting foreground here would post a notification
+        // even when every switch is OFF.
         observeCallStates()
+    }
+
+    /** Fresh read of the Settings → Notifications switches. */
+    private fun notificationConfig(): app.netlify.ringiva.data.NotificationConfig {
+        return try {
+            app.netlify.ringiva.data.preferences.RingivaPreferences(this)
+                .notificationConfig.value
+        } catch (_: Throwable) {
+            app.netlify.ringiva.data.NotificationConfig()
+        }
+    }
+
+    /**
+     * FIX (1.1.19): drop the foreground notification when its switch is
+     * OFF. Harmless no-op when the service is not in the foreground.
+     * Used so a stale incoming notification (whose Decline action would
+     * end the live call) can never linger once the call is connected
+     * with the active-call notification off.
+     */
+    private fun dropForegroundNotification() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * FIX (1.1.19): the platform-minimum foreground notification, used
+     * only when Android refused a background service start while every
+     * switch is OFF. Silent, low importance, no actions, no call
+     * details — just enough to satisfy the foreground-service rule.
+     */
+    private fun buildMinimalServiceNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ACTIVE_CALL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Ringiva")
+            .setContentText("Call service running")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
     }
 
     private fun safeStartForeground(notif: Notification, isPhoneCall: Boolean) {
@@ -292,12 +402,27 @@ class VoipCallService : Service() {
                         // a silent notification only. Answer/Decline
                         // stay available on the notification itself.
                         ringDndSilencedSound()
-                        val notif = buildSilentIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
-                        safeStartForeground(notif, true)
+                        // FIX (1.1.19): post the silenced notification
+                        // only when its switch is ON. The call still
+                        // waits quietly (Missed if unanswered) with
+                        // it OFF.
+                        if (notificationConfig().silencedCall) {
+                            val notif = buildSilentIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
+                            safeStartForeground(notif, true)
+                        } else {
+                            dropForegroundNotification()
+                        }
                     } else {
                         ringIncomingCallSound()
-                        val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
-                        safeStartForeground(notif, true)
+                        // FIX (1.1.19): post the incoming notification
+                        // only when its switch is ON. Ringing and the
+                        // full-screen launch run regardless of it.
+                        if (notificationConfig().incomingCall) {
+                            val notif = buildIncomingCallNotification(incoming.remoteName, incoming.remoteNumber)
+                            safeStartForeground(notif, true)
+                        } else {
+                            dropForegroundNotification()
+                        }
                         launchFullScreenIncomingCall(incoming.callId)
                     }
                 } else {
@@ -328,7 +453,16 @@ class VoipCallService : Service() {
                         duration = active.durationSeconds,
                         isMuted = active.isMuted
                     )
-                    safeStartForeground(notif, true)
+                    // FIX (1.1.19): post the active-call notification
+                    // only when its switch is ON. When OFF, drop any
+                    // foreground notification — a stale incoming
+                    // notification must not linger with a live Decline
+                    // action that would end this call.
+                    if (notificationConfig().activeCall) {
+                        safeStartForeground(notif, true)
+                    } else {
+                        dropForegroundNotification()
+                    }
                 } else if (hasCallStarted && sipEngine.incomingCall.value == null) {
                     audioStartedForCallId = null
                     finishService()
@@ -348,6 +482,23 @@ class VoipCallService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // FIX (1.1.19): enter the foreground (with a notification) only
+        // when the start helpers said so — i.e. the relevant switch is
+        // ON, or Android refused a background start (minimal
+        // notification). With every switch OFF and a successful
+        // background start, the service runs with no notification at
+        // all. This runs here, not in onCreate, so the choice is known
+        // before anything is posted — still well inside Android's 5 s
+        // foreground timeout.
+        if (intent?.getBooleanExtra(EXTRA_FOREGROUND, true) == true) {
+            val minimal = intent.getBooleanExtra(EXTRA_FOREGROUND_MINIMAL, false)
+            val initialNotif = if (minimal) {
+                buildMinimalServiceNotification()
+            } else {
+                buildActiveCallNotification("Ringiva", "SIP Call Service", 0, false)
+            }
+            safeStartForeground(initialNotif, false)
+        }
         when (intent?.action) {
             ACTION_START_CALL -> {
                 hasCallStarted = true
@@ -363,8 +514,14 @@ class VoipCallService : Service() {
                 // Pass the RAW number (not a "Calling ..." display
                 // string) so the builder's sanitiser sees a real
                 // number; the title comes from safeName either way.
-                val notif = buildActiveCallNotification(safeName, number, 0, false)
-                safeStartForeground(notif, true)
+                // FIX (1.1.19): post only when the active-call switch
+                // is ON.
+                if (notificationConfig().activeCall) {
+                    val notif = buildActiveCallNotification(safeName, number, 0, false)
+                    safeStartForeground(notif, true)
+                } else {
+                    dropForegroundNotification()
+                }
             }
             ACTION_INCOMING_CALL -> {
                 hasCallStarted = true
@@ -374,12 +531,23 @@ class VoipCallService : Service() {
                 // a silenced call gets the quiet notification and NO
                 // full-screen launch.
                 val silenced = intent.getBooleanExtra("dnd_silenced", false)
-                val notif = if (silenced) {
-                    buildSilentIncomingCallNotification(name, number)
+                // FIX (1.1.19): post only when this call's switch is
+                // ON. The full-screen launch below runs regardless.
+                val showNotif = if (silenced) {
+                    notificationConfig().silencedCall
                 } else {
-                    buildIncomingCallNotification(name, number)
+                    notificationConfig().incomingCall
                 }
-                safeStartForeground(notif, true)
+                if (showNotif) {
+                    val notif = if (silenced) {
+                        buildSilentIncomingCallNotification(name, number)
+                    } else {
+                        buildIncomingCallNotification(name, number)
+                    }
+                    safeStartForeground(notif, true)
+                } else {
+                    dropForegroundNotification()
+                }
                 if (!silenced) {
                     // Same direct launch as the incoming collector (guarded
                     // by call id, so the two paths never double-launch).

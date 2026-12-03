@@ -52,6 +52,7 @@ import app.netlify.ringiva.ui.screens.recordings.RecordingsScreen
 import app.netlify.ringiva.ui.screens.settings.AudioQualityScreen
 import app.netlify.ringiva.ui.screens.settings.CodecsSettingsScreen
 import app.netlify.ringiva.ui.screens.settings.CountryDialingSettingsScreen
+import app.netlify.ringiva.ui.screens.settings.NotificationSettingsScreen
 import app.netlify.ringiva.ui.screens.settings.RingtoneSettingsScreen
 import app.netlify.ringiva.ui.screens.settings.SettingsScreen
 import app.netlify.ringiva.ui.theme.VivoCallGreen
@@ -354,6 +355,7 @@ class MainActivity : ComponentActivity() {
                                         onNavigateToSipDiagnostics = { navigateTo(NavScreen.SipDiagnostics) },
                                         onNavigateToNetworkDiagnostics = { navigateTo(NavScreen.NetworkDiagnostics) },
                                         onNavigateToReliableIncoming = { navigateTo(NavScreen.ReliableIncomingCenter) },
+                                        onNavigateToNotifications = { navigateTo(NavScreen.NotificationSettings) },
                                         onNavigateToRecordings = { navigateTo(NavScreen.CallRecordings) },
                                         onNavigateToBlocked = { navigateTo(NavScreen.BlockedNumbers) },
                                         onNavigateToDnd = { navigateTo(NavScreen.DndSettings) },
@@ -421,6 +423,10 @@ class MainActivity : ComponentActivity() {
                                         onBack = { goBack() }
                                     )
                                     is NavScreen.DndSettings -> DndSettingsScreen(
+                                        viewModel = viewModel,
+                                        onBack = { goBack() }
+                                    )
+                                    is NavScreen.NotificationSettings -> NotificationSettingsScreen(
                                         viewModel = viewModel,
                                         onBack = { goBack() }
                                     )

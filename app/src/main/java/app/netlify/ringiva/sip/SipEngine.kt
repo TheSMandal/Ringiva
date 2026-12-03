@@ -382,6 +382,17 @@ object SipEngine {
                     } catch (_: Throwable) {}
                     continue
                 }
+                // FIX (1.1.19): honest badge across restarts. Until this
+                // account's delegate reports its real outcome, the badge
+                // must not show a stale "Registered" left in the DB by a
+                // previous process. onRegState overwrites this as soon as
+                // the fresh REGISTER is answered.
+                setAccountStatus(acc.id, "Registering")
+                try {
+                    db.sipAccountDao().updateRegistrationStatus(
+                        acc.id, "Registering", "", 0, System.currentTimeMillis()
+                    )
+                } catch (_: Throwable) {}
                 addAccount(acc)
             }
         } catch (e: Exception) {
@@ -874,7 +885,13 @@ object SipEngine {
                 callMap[callId] = call
 
                 val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
-                val matched = if (targetName.isNotBlank()) null else resolver.resolve(dest)
+                // FIX (1.1.19): exact match only. The loose resolver can
+                // return a last-7 / PhoneNumberUtils.compare match for a
+                // partial dial, which would put a contact's name on a call
+                // to a different (shorter) number. makeCall already
+                // validates the name, so this fallback only fills a name
+                // when none was passed at all.
+                val matched = if (targetName.isNotBlank()) null else resolver.resolveExact(dest)
                 val resolvedName = targetName.ifBlank { matched?.name ?: "" }
                 val identity = app.netlify.ringiva.data.SipUriUtils.buildIdentity(
                     rawName = resolvedName,
@@ -1288,10 +1305,12 @@ object SipEngine {
                 val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
                 // Never store a raw SIP URI as the caller name (see
                 // historyStoreName) and never store the number twice.
+                // FIX (1.1.19): exact match only — a partial dial must
+                // never store a contact's name against the partial number.
                 val finalName = app.netlify.ringiva.data.SipUriUtils.historyStoreName(
                     session.remoteName,
                     session.remoteNumber,
-                    resolver.resolve(session.remoteNumber)?.name
+                    resolver.resolveExact(session.remoteNumber)?.name
                 )
                 val record = CallRecordEntity(
                     callerName = finalName,

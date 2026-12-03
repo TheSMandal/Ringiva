@@ -81,6 +81,8 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     val callerIdConfig = preferences.callerIdConfig
     val callScreenConfig = preferences.callScreenConfig
     val dndConfig = preferences.dndConfig
+    // FIX (1.1.19): per-notification ON/OFF switches.
+    val notificationConfig = preferences.notificationConfig
     val recordingConfig = preferences.recordingConfig
     val themeConfig = preferences.themeConfig
     val selectedCountry = preferences.selectedCountry
@@ -227,6 +229,19 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+
+        // One-time v1.1.19 repair: rows stored by the partial-dial bug
+        // carry a contact's name with only a prefix of the contact's
+        // number ("Rumi" / "9775"). Clear the wrong name so recents/live
+        // search stop presenting the contact as the call target. Only
+        // rows matching exactly that shape are touched; every other row
+        // is left alone. Guarded by a preference flag, like the v1.1.9
+        // migration above.
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repairMisnamedHistoryOnce()
+            } catch (_: Throwable) {}
+        }
     }
 
     // Keypad Actions
@@ -311,10 +326,15 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
         // Normalize destination number according to user-selected country code rules
         val targetNumber = CountryDialingHelper.normalizeOutgoingNumber(numberOrUri, selectedCountry.value)
-        val resolvedName = if (name.isNotBlank()) name else {
-            val matched = callerIdResolver.resolve(targetNumber) ?: callerIdResolver.resolve(trimmedInput)
-            matched?.name ?: ""
-        }
+        // FIX (1.1.19): the displayed call-target name must come from an
+        // EXACT same-number match only. Before this fix a non-blank passed
+        // name won unconditionally, so the call pill dialling partial
+        // digits "9775" showed contact "Rumi" (saved 9775675823) as if the
+        // user were calling Rumi. validatedCallName drops any claimed name
+        // that is not the exact match's name, and returns "" for a partial
+        // dial. The loose resolver is NOT used here on purpose.
+        val resolvedName = callerIdResolver.validatedCallName(targetNumber, name)
+            .ifBlank { callerIdResolver.validatedCallName(trimmedInput, name) }
         SipLogger.log("RingivaViewModel", "[UI-CALL-NORMALIZED] Normalized destination: '$targetNumber', resolvedName='$resolvedName'")
 
         // Bug 2 (DialDuo parity): startOutgoingCall blocks on the PJSIP
@@ -402,9 +422,66 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         return sipEngine.toggleRecording()
     }
 
+    /**
+     * FIX (1.1.19): name for the call pill. Only the EXACT same-number
+     * match's name — never the first substring suggestion's name, so a
+     * partial dial like "9775" shows no contact name as the call target.
+     */
+    fun exactMatchName(number: String): String {
+        if (number.isBlank()) return ""
+        return callerIdResolver.resolveExact(number)?.name ?: ""
+    }
+
+    /**
+     * FIX (1.1.19): one-time repair of history rows written by the
+     * partial-dial bug. A row is repaired only when its stored name equals
+     * a contact's name AND its stored digits are a STRICT prefix of that
+     * contact's digits — the exact shape the bug produced. The wrong name
+     * is cleared, so the row displays just its number from then on.
+     */
+    private suspend fun repairMisnamedHistoryOnce() {
+        if (preferences.isHistoryNameRepairDone()) return
+        val contactsList = contacts.first()
+        val records = db.callRecordDao().getAllCalls()
+        var repaired = 0
+        for (record in records) {
+            val storedName = record.callerName.trim()
+            if (storedName.isBlank()) continue
+            val storedDigits = record.callerNumber.filter { it.isDigit() }
+            if (storedDigits.isEmpty()) continue
+            val owner = contactsList.firstOrNull { c ->
+                c.name == storedName &&
+                    (isStrictPrefixOf(storedDigits, c.primaryNumber) ||
+                        (!c.secondaryNumber.isNullOrBlank() &&
+                            isStrictPrefixOf(storedDigits, c.secondaryNumber)))
+            }
+            if (owner != null) {
+                db.callRecordDao().updateCall(record.copy(callerName = ""))
+                repaired++
+            }
+        }
+        preferences.markHistoryNameRepairDone()
+        if (repaired > 0) {
+            SipLogger.log("RingivaViewModel", "History name repair (1.1.19): cleared $repaired misnamed row(s)")
+        }
+    }
+
+    private fun isStrictPrefixOf(prefixDigits: String, fullNumber: String): Boolean {
+        val full = fullNumber.filter { it.isDigit() }
+        return full.length > prefixDigits.length && full.startsWith(prefixDigits)
+    }
+
     // Account Management
     fun saveAccount(account: SipAccountEntity) {
-        viewModelScope.launch {
+        // FIX (1.1.19): saving an account must REGISTER it immediately.
+        // Before this fix save wrote the DB only — a new account had no
+        // delegate until the process restarted, and an edited account kept
+        // its OLD delegate/config live, while the badge already showed
+        // the DB status. That is the "Registered but calls end" defect:
+        // the engine ran a stale delegate while the user believed the
+        // saved account was live. Runs on IO: addAccount blocks up to
+        // 10 s on the PJSIP thread wait and must never run on Main.
+        viewModelScope.launch(Dispatchers.IO) {
             // FIX (1.1.17): normalise before insert/update, so a divergent
             // sipDomain/sipServer pair, an out-of-range port, or a stale
             // outbound proxy can never be persisted again.
@@ -412,17 +489,49 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             if (acc.isDefault) {
                 db.sipAccountDao().clearDefaultFlags()
             }
-            if (acc.id == 0L) {
+            val id = if (acc.id == 0L) {
                 db.sipAccountDao().insertAccount(acc)
             } else {
                 db.sipAccountDao().updateAccount(acc)
+                acc.id
+            }
+            val saved = acc.copy(id = id)
+            if (saved.isEnabled) {
+                // "Stay registered" ON (default): register the saved
+                // config in the live engine at once — no restart, no
+                // toggle dance.
+                val added = try {
+                    sipEngine.addAccount(saved)
+                } catch (t: Throwable) {
+                    SipLogger.log("RingivaViewModel", "saveAccount: addAccount failed: ${t.message}", true)
+                    false
+                }
+                if (added) {
+                    // Honest badge until onRegState reports the outcome.
+                    try {
+                        db.sipAccountDao().updateRegistrationStatus(
+                            id = id,
+                            status = "Registering",
+                            error = "",
+                            code = 0,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    } catch (_: Throwable) {}
+                }
+            } else {
+                // "Stay registered" OFF: unregister the live delegate at
+                // once and do not re-add it.
+                try { sipEngine.removeAccount(id) } catch (_: Throwable) {}
             }
         }
     }
 
     fun deleteAccount(account: SipAccountEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             db.sipAccountDao().deleteAccount(account)
+            // FIX (1.1.19): before this fix the delegate stayed registered
+            // until the process restarted after a delete.
+            try { sipEngine.removeAccount(account.id) } catch (_: Throwable) {}
         }
     }
 

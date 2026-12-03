@@ -51,6 +51,11 @@ fun AddEditAccountScreen(
     var callerId by remember { mutableStateOf(accountToEdit?.callerId ?: "") }
     var transport by remember { mutableStateOf(accountToEdit?.transport ?: "UDP") }
     var isDefault by remember { mutableStateOf(accountToEdit?.isDefault ?: false) }
+    // FIX (1.1.19): per-account "Stay registered" switch (default ON).
+    // Before this fix there was no such option and Save hardcoded
+    // isEnabled = true; the saved account was never registered by the
+    // save path at all.
+    var stayRegistered by remember { mutableStateOf(accountToEdit?.isEnabled ?: true) }
 
     // Advanced fields
     var regInterval by remember { mutableStateOf(accountToEdit?.regInterval?.toString() ?: "3600") }
@@ -243,6 +248,32 @@ fun AddEditAccountScreen(
                 Switch(checked = isDefault, onCheckedChange = { isDefault = it })
             }
 
+            // FIX (1.1.19): "Stay registered" toggle. When ON (default),
+            // this account is registered the moment it is saved and stays
+            // registered automatically — app open or not, foreground or
+            // background. When OFF, it is never auto-registered (manual
+            // Test Registration only) and any live registration is
+            // removed on save.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Stay registered")
+                    Text(
+                        "Keep this account registered automatically, even in the background",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = stayRegistered,
+                    onCheckedChange = { stayRegistered = it },
+                    modifier = Modifier.testTag("stay_registered_switch")
+                )
+            }
+
             // ADVANCED MODE OPTIONS
             if (isAdvancedMode) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -370,7 +401,7 @@ fun AddEditAccountScreen(
                             callerId = callerId,
                             transport = transport,
                             isDefault = isDefault,
-                            isEnabled = true,
+                            isEnabled = stayRegistered,
                             regInterval = regInterval.toIntOrNull() ?: 3600,
                             regExpiry = regInterval.toIntOrNull() ?: 3600,
                             stunServer = stunServer,

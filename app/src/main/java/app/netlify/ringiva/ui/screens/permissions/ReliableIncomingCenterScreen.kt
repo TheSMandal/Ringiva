@@ -375,6 +375,14 @@ fun ReliableIncomingCenterScreen(
             isOk = isKeepAliveRunning,
             failureReason = "Background service is not running — incoming calls may be missed",
             fixAction = {
+                // FIX (1.1.19): this Fix exists to make the background
+                // service run. If the user turned its notification off
+                // in Settings → Notifications, the service cannot start
+                // without the switch lying about it — so tapping Fix
+                // turns the switch back ON first, then starts it.
+                viewModel.preferences.updateNotificationConfig(
+                    viewModel.preferences.notificationConfig.value.copy(backgroundService = true)
+                )
                 SipKeepAliveService.start(context)
             }
         ),

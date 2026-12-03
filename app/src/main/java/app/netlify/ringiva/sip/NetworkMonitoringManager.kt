@@ -2,6 +2,7 @@ package app.netlify.ringiva.sip
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -68,6 +69,16 @@ class NetworkMonitoringManager private constructor(private val context: Context)
                         Log.d(TAG, "Network lost")
                         _isNetworkAvailable.value = false
                         _networkStatus.value = "Offline (Reconnecting...)"
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        // FIX (1.1.19): a same-network IP change (DHCP
+                        // renew, router reboot) does not change
+                        // capabilities, so checkIpChange was never reached
+                        // for it — the SIP contact went stale while the
+                        // badge still said "Registered". Link-properties
+                        // changes catch exactly that case.
+                        checkIpChange(network)
                     }
 
                     override fun onCapabilitiesChanged(

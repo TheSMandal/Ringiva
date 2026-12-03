@@ -51,6 +51,7 @@ fun SettingsScreen(
     onNavigateToSipDiagnostics: () -> Unit,
     onNavigateToNetworkDiagnostics: () -> Unit,
     onNavigateToReliableIncoming: () -> Unit,
+    onNavigateToNotifications: () -> Unit,
     onNavigateToRecordings: () -> Unit,
     onNavigateToBlocked: () -> Unit,
     onNavigateToDnd: () -> Unit,
@@ -138,6 +139,15 @@ fun SettingsScreen(
             SettingsCategory(
                 header = "NOTIFICATIONS & RELIABILITY",
                 items = listOf(
+                    // FIX (1.1.19): one ON/OFF switch per notification
+                    // type. All default ON — today's behaviour.
+                    SettingsItem(
+                        title = "Notifications",
+                        subtitle = "Turn each notification on or off: incoming, active call, silenced calls, background service",
+                        icon = Icons.Default.Notifications,
+                        keywords = listOf("notification", "notifications", "incoming call", "active call", "background service", "silenced", "alert", "shade", "banner"),
+                        action = onNavigateToNotifications
+                    ),
                     SettingsItem(
                         title = "Reliable Incoming Calls Center",
                         subtitle = "Optimize background service, battery optimization & wake locks",

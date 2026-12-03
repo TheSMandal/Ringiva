@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.19](#whats-new-in-1119)
 - [What's new in 1.1.18](#whats-new-in-1118)
 - [What's new in 1.1.17](#whats-new-in-1117)
 - [What's new in 1.1.16](#whats-new-in-1116)
@@ -62,6 +63,34 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.19
+
+- **A partial number no longer shows a contact's name** — typing only a
+  few digits (e.g. "9775") used to show the contact saved under the full
+  number (9775675823) as if you were calling them, and the call screen
+  showed that name with the short number. A contact's name now appears
+  only when the dialled digits exactly match the saved number. The live
+  search still suggests matches, but tapping one fills the full number
+  into the dial field first — the call always dials exactly what the
+  field shows. Old history rows that stored the wrong name this way are
+  repaired once, automatically.
+- **A saved account registers immediately and stays registered** — saving
+  an account used to only write it to the list; the live connection kept
+  running the old settings until the app restarted, so the badge could
+  say "Registered" while calls ended at once. Saving now registers the
+  account in the live engine at once, and the badge shows "Registering"
+  until the server answers. Account settings also gain a "Stay
+  registered" switch (on by default): while it is on, the account stays
+  registered automatically — app open or not, foreground or background,
+  across reboots and network changes. Turning it off unregisters the
+  account and stops automatic registration.
+- **Notifications can be switched off one by one** — Settings now has a
+  Notifications section with a separate switch for each notification
+  the app shows: incoming call, active call, silenced (DND) calls, and
+  the background service. All are on by default, exactly as before.
+  The full-screen incoming call still arrives with every switch off.
+  Installs over v1.1.18 without uninstall.
 
 ## What's new in 1.1.18
 

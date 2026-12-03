@@ -62,8 +62,21 @@ class SipKeepAliveService : Service() {
          * here and the service starts on the next app launch
          * instead. The SIP engine is still (re-)registered by the
          * caller, so calls work until the process is reclaimed.
+         *
+         * FIX (1.1.19): gated by the Settings → Notifications
+         * "Background service notification" switch (default ON). When
+         * the user turns it OFF the service is not started at all —
+         * no notification, no service — so incoming calls may not
+         * arrive while the app is closed (the switch's subtitle says
+         * so). The Reliable Incoming Center Fix action flips the
+         * switch back ON before calling start().
          */
         fun start(context: Context) {
+            val prefs = app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+            if (!prefs.notificationConfig.value.backgroundService) {
+                Log.i(TAG, "Keep-alive service start skipped: background service notification is off in Settings")
+                return
+            }
             val intent = Intent(context, SipKeepAliveService::class.java).apply {
                 action = ACTION_KEEP_ALIVE
             }

@@ -3,6 +3,7 @@ package app.netlify.ringiva.data.preferences
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import app.netlify.ringiva.data.NotificationConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +95,11 @@ class RingivaPreferences(context: Context) {
 
     private val _dndConfig = MutableStateFlow(loadDndConfig())
     val dndConfig: StateFlow<DndConfig> = _dndConfig.asStateFlow()
+
+    // FIX (1.1.19): per-notification ON/OFF switches (Settings →
+    // Notifications). All default true — today's behaviour.
+    private val _notificationConfig = MutableStateFlow(loadNotificationConfig())
+    val notificationConfig: StateFlow<NotificationConfig> = _notificationConfig.asStateFlow()
 
     private val _recordingConfig = MutableStateFlow(loadRecordingConfig())
     val recordingConfig: StateFlow<RecordingConfig> = _recordingConfig.asStateFlow()
@@ -187,6 +193,16 @@ class RingivaPreferences(context: Context) {
 
     fun markFavoriteAutoMigrationDone() {
         prefs.edit().putBoolean("fav_migrated_no_autofav", true).apply()
+    }
+
+    // One-time v1.1.19 repair: clear the wrong contact name from history
+    // rows written by the partial-dial bug (a contact's name stored with
+    // only a prefix of the contact's number, e.g. "Rumi" / "9775").
+    fun isHistoryNameRepairDone(): Boolean =
+        prefs.getBoolean("history_name_repair_1119", false)
+
+    fun markHistoryNameRepairDone() {
+        prefs.edit().putBoolean("history_name_repair_1119", true).apply()
     }
 
     // Dialpad
@@ -368,6 +384,29 @@ class RingivaPreferences(context: Context) {
             silenceVibration = prefs.getBoolean("dnd_vib", true),
             rejectCalls = prefs.getBoolean("dnd_reject", false),
             allowFavorites = prefs.getBoolean("dnd_fav", true)
+        )
+    }
+
+    // FIX (1.1.19): Notifications toggles. Defaults are all true —
+    // exactly today's behaviour; nothing changes until the user flips
+    // a switch in Settings → Notifications.
+    fun updateNotificationConfig(config: NotificationConfig) {
+        _notificationConfig.value = config
+        prefs.edit().apply {
+            putBoolean("notif_incoming", config.incomingCall)
+            putBoolean("notif_active", config.activeCall)
+            putBoolean("notif_silenced", config.silencedCall)
+            putBoolean("notif_service", config.backgroundService)
+            apply()
+        }
+    }
+
+    private fun loadNotificationConfig(): NotificationConfig {
+        return NotificationConfig(
+            incomingCall = prefs.getBoolean("notif_incoming", true),
+            activeCall = prefs.getBoolean("notif_active", true),
+            silencedCall = prefs.getBoolean("notif_silenced", true),
+            backgroundService = prefs.getBoolean("notif_service", true)
         )
     }
 
