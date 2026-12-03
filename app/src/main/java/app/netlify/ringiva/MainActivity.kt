@@ -22,11 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.ringiva.data.entity.SipAccountEntity
+import app.netlify.ringiva.ui.components.UpdateAvailableDialog
 import app.netlify.ringiva.ui.components.VivoContactsIcon
 import app.netlify.ringiva.ui.components.VivoDialIcon
 import app.netlify.ringiva.ui.components.VivoFavIcon
@@ -57,6 +59,8 @@ import app.netlify.ringiva.ui.theme.VivoNavInactiveDark
 import app.netlify.ringiva.ui.theme.VivoNavInactiveLight
 import app.netlify.ringiva.ui.theme.RingivaTheme
 import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
+import app.netlify.ringiva.update.UpdateDownloadState
+import app.netlify.ringiva.update.UpdateInstaller
 
 class MainActivity : ComponentActivity() {
 
@@ -169,6 +173,10 @@ class MainActivity : ComponentActivity() {
             val activeCall by viewModel.activeCall.collectAsState()
             val incomingCall by viewModel.incomingCall.collectAsState()
             val activeAccount by viewModel.activeAccount.collectAsState()
+
+            // In-app updater (1.1.18): check GitHub once per launch,
+            // in the background; silent when offline / up to date.
+            LaunchedEffect(Unit) { viewModel.checkForUpdate() }
 
             // Once no call is on screen, drop the lock-screen flags
             // set for the incoming-call launch, so a later normal
@@ -443,6 +451,45 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    // In-app updater (1.1.18): small popup when a newer
+                    // GitHub release exists. PLACEHOLDER styling — the
+                    // user previews the popup design first; this layout
+                    // will be replaced by the approved design.
+                    val updatePrompt by viewModel.updatePrompt.collectAsState()
+                    val updateDownload by viewModel.updateDownload.collectAsState()
+                    val updateContext = LocalContext.current
+                    LaunchedEffect(updateDownload) {
+                        val ready = updateDownload as? UpdateDownloadState.Ready ?: return@LaunchedEffect
+                        try {
+                            updateContext.startActivity(
+                                UpdateInstaller.installIntent(updateContext, ready.file)
+                            )
+                            viewModel.onUpdateInstallLaunched()
+                        } catch (_: Throwable) {
+                            viewModel.dismissUpdatePrompt()
+                        }
+                    }
+                    if (updatePrompt != null) {
+                        UpdateAvailableDialog(
+                            prompt = updatePrompt!!,
+                            downloadState = updateDownload,
+                            onUpdate = {
+                                if (!UpdateInstaller.canInstallPackages(updateContext)) {
+                                    // No install permission yet: open the
+                                    // system screen so the user can allow
+                                    // it, keep the popup open so Update
+                                    // can be tapped again afterwards.
+                                    updateContext.startActivity(
+                                        UpdateInstaller.unknownSourcesSettingsIntent(updateContext)
+                                    )
+                                } else {
+                                    viewModel.startUpdateDownload()
+                                }
+                            },
+                            onCancel = { viewModel.dismissUpdatePrompt() }
+                        )
                     }
                 }
             }

@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.netlify.ringiva.BuildConfig
 import app.netlify.ringiva.audio.AudioProcessingManager
 import app.netlify.ringiva.audio.AudioRouteManager
 import app.netlify.ringiva.audio.RingtonePlayer
@@ -22,7 +23,12 @@ import app.netlify.ringiva.data.preferences.*
 import app.netlify.ringiva.data.security.KeystoreHelper
 import app.netlify.ringiva.service.VoipCallService
 import app.netlify.ringiva.sip.*
+import app.netlify.ringiva.update.UpdateChecker
+import app.netlify.ringiva.update.UpdateDownloadState
+import app.netlify.ringiva.update.UpdateInstaller
+import app.netlify.ringiva.update.UpdatePrompt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -678,5 +684,83 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Pair("Ethernet", "Wired LAN")
             else -> Pair("Active Network", "Online")
         }
+    }
+
+    // ---- In-app updater (1.1.18) ----
+    // On every app launch the app checks GitHub for a newer release.
+    // When one exists, MainActivity shows a small popup (Update /
+    // Cancel) with the new version and a short changelog. Cancel only
+    // dismisses that showing — nothing is remembered, so the popup
+    // comes back on the next launch until the app is updated. The
+    // check runs in the background and fails silently when offline or
+    // when GitHub is unreachable: no popup, no error, no toast.
+    private val _updatePrompt = MutableStateFlow<UpdatePrompt?>(null)
+    val updatePrompt: StateFlow<UpdatePrompt?> = _updatePrompt.asStateFlow()
+
+    private val _updateDownload = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownload: StateFlow<UpdateDownloadState> = _updateDownload.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
+
+    fun checkForUpdate() {
+        if (_updatePrompt.value != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val release = UpdateChecker.fetchLatestRelease() ?: return@launch
+                if (!UpdateChecker.isNewerVersion(release.tag, BuildConfig.VERSION_NAME)) return@launch
+                _updatePrompt.value = UpdatePrompt(
+                    versionName = release.versionName,
+                    changelog = release.changelog,
+                    apkUrl = release.apkUrl
+                )
+            } catch (_: Throwable) {
+                // Offline / GitHub unreachable: fail silently.
+            }
+        }
+    }
+
+    /** Cancel only dismisses this showing; the next launch checks again. */
+    fun dismissUpdatePrompt() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownload.value = UpdateDownloadState.Idle
+        _updatePrompt.value = null
+    }
+
+    /** Downloads the universal APK to app-private cache storage. The
+     *  UI fires the system installer when the state becomes Ready. */
+    fun startUpdateDownload() {
+        val prompt = _updatePrompt.value ?: return
+        if (_updateDownload.value is UpdateDownloadState.Downloading) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+            _updateDownload.value = UpdateDownloadState.Downloading(0f)
+            val tag = prompt.versionName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val dir = java.io.File(getApplication<Application>().cacheDir, "updates").apply { mkdirs() }
+            val file = java.io.File(dir, "Ringiva-$tag-universal.apk")
+            val ok = try {
+                UpdateInstaller.downloadApk(prompt.apkUrl, file) { downloaded, total ->
+                    if (total > 0) {
+                        _updateDownload.value = UpdateDownloadState.Downloading(
+                            (downloaded.toFloat() / total).coerceIn(0f, 1f)
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            _updateDownload.value =
+                if (ok) UpdateDownloadState.Ready(file) else UpdateDownloadState.Failed
+        }
+    }
+
+    /** Called after the system installer has been launched: the prompt
+     *  goes away — the installed app (or the still-old one, if the
+     *  user backs out of the installer) checks again next launch. */
+    fun onUpdateInstallLaunched() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateDownload.value = UpdateDownloadState.Idle
+        _updatePrompt.value = null
     }
 }

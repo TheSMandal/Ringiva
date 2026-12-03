@@ -69,7 +69,13 @@ registration, calling, audio and call history on your phone.
   now shown only where it is used: a live recording timer (mm:ss) under
   the "Stop Rec" button, ticking every second while recording runs, and
   hidden when recording is off. Nothing else on the call screen changed.
-  Installs over v1.1.17 without uninstall.
+- **In-app updates** — on every launch the app checks GitHub for a newer
+  release and shows a small popup with the new version and a short
+  changelog, with Update and Cancel. Update downloads the new version
+  and opens the system installer; Cancel only dismisses that showing,
+  and the popup returns on the next launch until the app is updated.
+  The popup follows the app's theme (dark in dark mode, light in light
+  mode). Installs over v1.1.17 without uninstall.
 
 ## What's new in 1.1.17
 
