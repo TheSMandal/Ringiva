@@ -126,18 +126,12 @@ fun KeypadScreen(
         }
     }
 
-    // Paste affordance: whenever the dial field is empty (including when
-    // the screen first opens), check the clipboard for a number so the
-    // Paste chip can show. When a number is dialled the chip hides.
-    // (Android 12+ shows a system toast when the clipboard is read —
-    // that is the OS telling the user, not an app bug.)
-    LaunchedEffect(enteredNumber.isEmpty()) {
-        clipboardNumber = if (enteredNumber.isEmpty()) {
-            readClipboardNumber(clipboardManager)
-        } else {
-            null
-        }
-    }
+    // No automatic clipboard read on open: the old Paste chip read the
+    // clipboard every time this screen opened with an empty field, so
+    // any copied number showed a "Paste <number>" pill on every app
+    // open (v1.1.16 fix). The clipboard is now read only when the user
+    // long-presses the number field (see below) — that is the manual
+    // paste path, and it stays.
 
     // All / Missed filter: Missed = missed / rejected / failed calls.
     val visibleCalls = remember(callHistory, recentsFilter) {
@@ -322,57 +316,66 @@ fun KeypadScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Entered Number & Real-time Contact Match or Add to Contact Action
-                    if (enteredNumber.isNotEmpty()) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    // The field is always present — even when empty — so
+                    // long-press always opens the Copy / Paste menu
+                    // (v1.1.16: the automatic Paste chip is gone, and
+                    // this is the manual paste path for an empty field).
+                    // "Save as Contact" still needs a dialled number.
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                    ) {
+                        // The single-match suggestion line above the
+                        // typed number is gone by request — only
+                        // "Save as Contact" remains, shown when no
+                        // contact matches. The live-search match list
+                        // and the Call pill's matched name are
+                        // separate and stay untouched.
+                        if (enteredNumber.isNotEmpty() && matchingContacts.firstOrNull() == null) {
+                            TextButton(
+                                onClick = {
+                                    contactToSaveFromKeypad = ContactEntity(
+                                        name = "",
+                                        primaryNumber = enteredNumber,
+                                        sipUri = if (enteredNumber.contains("@")) enteredNumber else null
+                                    )
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PersonAdd,
+                                    contentDescription = "Save Contact",
+                                    tint = VivoGreenText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Save as Contact",
+                                    color = VivoGreenText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Long-press the number field for Copy / Paste.
+                        // The field stays long-pressable while empty
+                        // (40.dp minimum height) so paste still works
+                        // with nothing dialled — the clipboard is read
+                        // only here, on the user's long-press, never
+                        // automatically. Uses detectTapGestures like
+                        // the digit keys and the backspace —
+                        // combinedClickable is still experimental
+                        // in this Compose version and fails the
+                        // release build without an opt-in.
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp)
-                        ) {
-                            // The single-match suggestion line above the
-                            // typed number is gone by request — only
-                            // "Save as Contact" remains, shown when no
-                            // contact matches. The live-search match list
-                            // and the Call pill's matched name are
-                            // separate and stay untouched.
-                            if (matchingContacts.firstOrNull() == null) {
-                                TextButton(
-                                    onClick = {
-                                        contactToSaveFromKeypad = ContactEntity(
-                                            name = "",
-                                            primaryNumber = enteredNumber,
-                                            sipUri = if (enteredNumber.contains("@")) enteredNumber else null
-                                        )
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = "Save Contact",
-                                        tint = VivoGreenText,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Save as Contact",
-                                        color = VivoGreenText,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            // Long-press the number for Copy / Paste.
-                            // (The field only shows while a number is
-                            // dialled; when it is empty the Paste chip
-                            // below covers it.) Uses detectTapGestures
-                            // like the digit keys and the backspace —
-                            // combinedClickable is still experimental
-                            // in this Compose version and fails the
-                            // release build without an opt-in.
-                            Box(
-                                modifier = Modifier.pointerInput(Unit) {
+                                .defaultMinSize(minHeight = 40.dp)
+                                .pointerInput(Unit) {
                                     detectTapGestures(
                                         onLongPress = {
                                             clipboardNumber =
@@ -380,106 +383,60 @@ fun KeypadScreen(
                                             showNumberMenu = true
                                         }
                                     )
-                                },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = enteredNumber,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 34.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                                DropdownMenu(
-                                    expanded = showNumberMenu,
-                                    onDismissRequest = { showNumberMenu = false }
-                                ) {
-                                    // Paste replaces the dialled number
-                                    // with the clipboard number (sanitised:
-                                    // spaces, dashes and brackets stripped,
-                                    // '+' and digits kept). Disabled when
-                                    // the clipboard holds no number.
-                                    DropdownMenuItem(
-                                        text = { Text("Paste") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.ContentPaste,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        onClick = {
-                                            showNumberMenu = false
-                                            clipboardNumber?.let {
-                                                viewModel.setEnteredNumber(it)
-                                            }
-                                        },
-                                        enabled = clipboardNumber != null
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Copy") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.ContentCopy,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        onClick = {
-                                            showNumberMenu = false
-                                            clipboardManager.setPrimaryClip(
-                                                ClipData.newPlainText(
-                                                    "number",
-                                                    enteredNumber
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Paste chip: when the dial field is empty and the
-                    // clipboard holds a number, offer one-tap paste so
-                    // the user does not have to long-press. Tapping it
-                    // fills the field (replacing — the field is empty).
-                    // Only shown when there is actually a number in the
-                    // clipboard. Theme-adaptive (surfaceVariant), so it
-                    // works in dark and light modes.
-                    if (enteredNumber.isEmpty() && clipboardNumber != null) {
-                        val numberToPaste = clipboardNumber!!
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .padding(top = 8.dp, bottom = 2.dp)
-                                .clickable {
-                                    viewModel.setEnteredNumber(numberToPaste)
-                                }
-                                .testTag("dialer_paste_chip")
+                            },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(
-                                    horizontal = 12.dp,
-                                    vertical = 7.dp
-                                )
+                            Text(
+                                text = enteredNumber,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            DropdownMenu(
+                                expanded = showNumberMenu,
+                                onDismissRequest = { showNumberMenu = false }
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentPaste,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
+                                // Paste replaces the dialled number
+                                // with the clipboard number (sanitised:
+                                // spaces, dashes and brackets stripped,
+                                // '+' and digits kept). Disabled when
+                                // the clipboard holds no number.
+                                DropdownMenuItem(
+                                    text = { Text("Paste") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.ContentPaste,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showNumberMenu = false
+                                        clipboardNumber?.let {
+                                            viewModel.setEnteredNumber(it)
+                                        }
+                                    },
+                                    enabled = clipboardNumber != null
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Paste $numberToPaste",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                DropdownMenuItem(
+                                    text = { Text("Copy") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.ContentCopy,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showNumberMenu = false
+                                        clipboardManager.setPrimaryClip(
+                                            ClipData.newPlainText(
+                                                "number",
+                                                enteredNumber
+                                            )
+                                        )
+                                    }
                                 )
                             }
                         }

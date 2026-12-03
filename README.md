@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.15-22c55e.svg" alt="Version 1.1.15" />
+  <img src="https://img.shields.io/badge/version-1.1.16-22c55e.svg" alt="Version 1.1.16" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.16](#whats-new-in-1116)
 - [What's new in 1.1.15](#whats-new-in-1115)
 - [What's new in 1.1.14](#whats-new-in-1114)
 - [What's new in 1.1.13](#whats-new-in-1113)
@@ -59,6 +60,15 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.16
+
+- **The automatic "Paste" pill on the Dial screen is gone** — whenever
+  the clipboard held a number, a "Paste \<number\>" pill used to appear
+  above the keypad every time the app opened. Nothing is pasted or read
+  automatically any more. Paste still works by hand: long-press the
+  number field (even when it is empty) and tap Paste — Copy is in the
+  same menu. Installs over v1.1.15 without uninstall.
 
 ## What's new in 1.1.15
 
@@ -329,16 +339,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.15`).
+2. Open the latest release (for example `v1.1.16`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.15-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.15-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.15-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.15-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.15-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.16-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.16-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.16-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.16-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.16-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -457,7 +467,7 @@ excludes `*.jks` and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.15 (`versionCode` 17)
+- **Version:** 1.1.16 (`versionCode` 18)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine
