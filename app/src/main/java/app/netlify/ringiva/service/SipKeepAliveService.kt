@@ -1,5 +1,6 @@
 package app.netlify.ringiva.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.netlify.ringiva.MainActivity
@@ -43,7 +45,79 @@ class SipKeepAliveService : Service() {
         private const val TAG = "SipKeepAliveService"
         const val CHANNEL_KEEP_ALIVE = "voiphone_keep_alive"
         const val NOTIFICATION_ID_KEEP_ALIVE = 1002
-        const val ACTION_KEEP_ALIVE = "app.netlify.ringiva.action.KEEP_ALIVE"
+        const val ACTION_KEEP_ALIVE = KeepAliveRestartPolicy.ACTION_KEEP_ALIVE
+
+        /**
+         * Watchdog delay after the task is swiped away — see
+         * KeepAliveRestartPolicy (pure, unit-tested). Kept as a
+         * companion alias so callers read it off the service.
+         */
+        const val WATCHDOG_DELAY_MS = KeepAliveRestartPolicy.WATCHDOG_DELAY_MS
+        private const val WATCHDOG_REQUEST_CODE = 1003
+
+        /**
+         * Pure restart decision (FIX 1.1.20), delegated to the
+         * unit-tested policy: the service may only restart itself
+         * after a task removal when the user has NOT switched the
+         * background service off in Settings → Notifications.
+         */
+        fun shouldRestartAfterTaskRemoved(backgroundServiceEnabled: Boolean): Boolean =
+            KeepAliveRestartPolicy.shouldRestartAfterTaskRemoved(backgroundServiceEnabled)
+
+        private fun isKeepAliveEnabled(context: Context): Boolean =
+            try {
+                app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+                    .notificationConfig.value.backgroundService
+            } catch (_: Throwable) {
+                true
+            }
+
+        private fun watchdogIntent(context: Context): PendingIntent {
+            val intent = Intent(context, SipKeepAliveService::class.java).apply {
+                action = ACTION_KEEP_ALIVE
+            }
+            return PendingIntent.getService(
+                context, WATCHDOG_REQUEST_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        /**
+         * One-shot watchdog: if the process was killed when the task
+         * was removed, this alarm fires ~30 s later and the system
+         * starts the process to deliver it — Application.onCreate
+         * runs first (engine init + re-register), then the service
+         * re-enters the foreground. Inexact
+         * (setAndAllowWhileIdle) on purpose: it needs no
+         * SCHEDULE_EXACT_ALARM permission and still fires in Doze.
+         * A force-stop cancels alarms by OS rule — no code can
+         * survive that; the watchdog covers the swipe-away kill,
+         * not a force-stop.
+         */
+        private fun scheduleWatchdog(context: Context) {
+            if (!isKeepAliveEnabled(context)) return
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + WATCHDOG_DELAY_MS,
+                    watchdogIntent(context)
+                )
+                Log.i(TAG, "Keep-alive watchdog scheduled in ${WATCHDOG_DELAY_MS}ms")
+            } catch (e: Throwable) {
+                Log.w(TAG, "Keep-alive watchdog schedule failed: ${e.message}")
+            }
+        }
+
+        private fun cancelWatchdog(context: Context) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                am.cancel(watchdogIntent(context))
+            } catch (_: Throwable) {
+            }
+        }
 
         /**
          * True while this service is alive in this process. Read by
@@ -95,6 +169,8 @@ class SipKeepAliveService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        // The service is alive: no watchdog restart is needed.
+        cancelWatchdog(this)
         createChannel()
         startForegroundWithType(buildNotification())
     }
@@ -162,6 +238,34 @@ class SipKeepAliveService : Service() {
         // restarts it (without the intent) and onCreate re-enters the
         // foreground, so SIP registration survives.
         return START_STICKY
+    }
+
+    /**
+     * FIX (1.1.20): the swipe-away hole. Ringiva had no onTaskRemoved
+     * at all, so on Vivo — where swiping the app from recents kills
+     * the whole process, foreground service included — the SIP stack
+     * died with the task and nothing ever revived it: no INVITE could
+     * land until the user opened the app again (which re-ran
+     * Application.onCreate → engine init → re-register). On task
+     * removal, restart the service at once through the gated start()
+     * and arm the watchdog alarm, so a killed process is started
+     * again ~30 s later. Both paths respect the Settings →
+     * Notifications background-service switch: OFF means no restart.
+     * Deliberately NOT restarted in onDestroy — an explicit stop
+     * (switch OFF) must stay stopped.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try {
+            if (shouldRestartAfterTaskRemoved(isKeepAliveEnabled(this))) {
+                start(this)
+                scheduleWatchdog(this)
+            } else {
+                Log.i(TAG, "Keep-alive restart after task removal skipped: background service is off in Settings")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Keep-alive restart after task removal failed: ${t.message}")
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

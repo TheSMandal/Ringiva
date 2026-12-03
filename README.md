@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.20](#whats-new-in-1120)
 - [What's new in 1.1.19](#whats-new-in-1119)
 - [What's new in 1.1.18](#whats-new-in-1118)
 - [What's new in 1.1.17](#whats-new-in-1117)
@@ -63,6 +64,20 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.20
+
+- **Incoming calls now arrive when the app is closed or swiped away**
+  — closing the app used to kill the whole calling stack with it, so a
+  call from another phone never rang until the app was opened again.
+  The background call service now restarts itself when the app is
+  swiped away, and a watchdog wakes the app again shortly after if the
+  phone stopped it anyway, so the account stays registered and
+  incoming calls keep arriving. On phones that kill background apps
+  aggressively (Vivo, Xiaomi, Oppo and similar), also set Ringiva's
+  battery use to Unrestricted, turn Autostart on, and lock Ringiva in
+  the recents screen — see Settings → Reliable Incoming Calls for the
+  exact steps for your phone. Installs over v1.1.19 without uninstall.
 
 ## What's new in 1.1.19
 
