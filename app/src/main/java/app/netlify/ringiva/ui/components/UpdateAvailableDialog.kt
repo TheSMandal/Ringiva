@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.netlify.ringiva.ui.theme.RingivaGreen
-import app.netlify.ringiva.ui.viewmodel.UpdateDownloadState
+import app.netlify.ringiva.update.UpdateDownloadState
 import app.netlify.ringiva.update.UpdatePrompt
 
 /**
