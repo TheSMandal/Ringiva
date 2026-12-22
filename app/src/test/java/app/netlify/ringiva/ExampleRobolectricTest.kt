@@ -27,7 +27,7 @@ class ExampleRobolectricTest {
   fun `verify DeveloperConfig values`() {
     assertEquals("Ringiva", DeveloperConfig.APP_NAME)
     assertEquals("Samim Mandal", DeveloperConfig.DEVELOPER_NAME)
-    assertEquals("@thesamimmandal", DeveloperConfig.DEVELOPER_HANDLE)
+    assertEquals("@TheSamimMandal", DeveloperConfig.DEVELOPER_HANDLE)
     assertEquals("hello.ringiva@gmail.com", DeveloperConfig.DEVELOPER_EMAIL)
   }
 

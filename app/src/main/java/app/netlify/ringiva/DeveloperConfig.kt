@@ -4,7 +4,7 @@ package app.netlify.ringiva
  * Centralized developer and brand configuration for Ringiva.
  * As per master specification:
  * Developer: Samim Mandal
- * Handle: @thesamimmandal
+ * Handle: @TheSamimMandal
  * Email: hello.ringiva@gmail.com
  * Brand: Ringiva
  */
