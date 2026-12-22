@@ -40,7 +40,7 @@ class AudioProcessingManager(
         // claims to support AEC. Before this fix the screen claimed
         // "Hardware Accelerated (Active)" while the engine had EC disabled
         // (ecTailLen = 0) and the remote party heard their own voice echo.
-        val ecEnabled = try { preferences?.isEchoCancellationEnabled() } catch (_: Throwable) { null } ?: true
+        val ecEnabled = try { preferences?.isEchoCancellationEnabled() } catch (_: Throwable) { null } ?: false
         val list = listOf(
             AudioProcessingFeatureStatus(
                 featureName = "Acoustic Echo Cancellation (AEC)",

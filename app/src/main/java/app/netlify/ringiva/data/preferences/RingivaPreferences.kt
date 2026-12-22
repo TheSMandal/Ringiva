@@ -129,13 +129,15 @@ class RingivaPreferences(context: Context) {
     private fun loadDisabledCodecIds(): Set<String> =
         prefs.getStringSet("codec_disabled_ids", emptySet())?.toSet() ?: emptySet()
 
-    // Echo cancellation (PJSIP software EC, Speex AEC). Default ON: with it
-    // off, the remote party hears their own voice repeated back (acoustic
-    // echo, worst on loudspeaker). The preference genuinely reaches the
-    // engine — SipEngine.setEchoCancellation applies it via
-    // AudDevManager.setEcOptions. There was no AEC toggle before this;
-    // the diagnostics screen claimed AEC was "Active" from hardware
-    // availability alone while the engine had EC disabled (ecTailLen = 0).
+    // Echo cancellation (PJSIP software EC, Speex AEC). Default OFF
+    // since 1.1.23: running the Speex canceller on top of the phone
+    // HAL's own AEC/NS/AGC double-processed the TX path and the remote
+    // party heard the voice garbled/cut/tangled (earpiece and
+    // loudspeaker). DialDuo keeps this canceller off for the same
+    // reason. The preference genuinely reaches the engine —
+    // SipEngine.setEchoCancellation applies it via
+    // AudDevManager.setEcOptions — so the Settings toggle can still
+    // turn it on if loudspeaker echo returns.
     private val _echoCancellationEnabled = MutableStateFlow(loadEchoCancellationEnabled())
     val echoCancellationEnabled: StateFlow<Boolean> = _echoCancellationEnabled.asStateFlow()
 
@@ -146,8 +148,23 @@ class RingivaPreferences(context: Context) {
 
     fun isEchoCancellationEnabled(): Boolean = _echoCancellationEnabled.value
 
-    private fun loadEchoCancellationEnabled(): Boolean =
-        prefs.getBoolean("audio_ec_enabled", true)
+    private fun loadEchoCancellationEnabled(): Boolean {
+        // One-time v1.1.23 migration: the old shipped default was ON
+        // (the defect state), so reset the saved preference to OFF
+        // once. The user can re-enable AEC in Settings → Call Quality
+        // afterwards; that choice then sticks (flag already set).
+        if (EchoCancellationPolicy.shouldResetPreference(
+                prefs.getBoolean("aec_default_off_migrated_1123", false)
+            )
+        ) {
+            prefs.edit()
+                .putBoolean("audio_ec_enabled", false)
+                .putBoolean("aec_default_off_migrated_1123", true)
+                .apply()
+            return false
+        }
+        return prefs.getBoolean("audio_ec_enabled", false)
+    }
 
     // Incoming call ringtone (v1.1.9, Settings → Ringtone). The choice
     // genuinely reaches the incoming-call path — VoipCallService reads it

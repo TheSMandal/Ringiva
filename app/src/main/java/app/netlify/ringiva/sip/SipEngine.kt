@@ -23,6 +23,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.pjsip.pjsua2.*
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -47,19 +48,33 @@ object SipEngine {
     private const val TAG = "RingivaSipEngine"
 
     /**
-     * PJSIP software echo-canceller tail, in milliseconds. 200 is the pjsua
-     * default. 0 disables echo cancellation entirely (the previous value —
-     * the cause of the reported echo). The canceller is the Speex AEC: the
-     * only software EC compiled into libpjsua2.so (no WebRTC AEC in this
+     * PJSIP software echo-canceller tail, in milliseconds, applied ONLY
+     * when the user turns AEC on in Settings → Call Quality. 200 is the
+     * pjsua default tail. The canceller is the Speex AEC: the only
+     * software EC compiled into libpjsua2.so (no WebRTC AEC in this
      * build, verified from the .so's strings).
+     *
+     * FIX (1.1.23): software EC is OFF by default (medConfig ecTailLen
+     * = 0, preference default off, one-time preference reset). Running
+     * the Speex canceller on top of the phone HAL's own AEC/NS/AGC
+     * (MODE_IN_COMMUNICATION) double-processed the TX path: the remote
+     * party heard Samim's voice garbled/cut/tangled on both earpiece
+     * and loudspeaker, while echo/repeat reduced. DialDuo keeps this
+     * exact canceller off for the same reason ("the bundled software
+     * EC crashes/distorts; rely on device processing"). The Settings
+     * toggle stays: ON re-applies this 200 ms tail if loudspeaker echo
+     * returns.
      */
-    const val EC_TAIL_MS = 200L
+    const val EC_TAIL_MS =
+        app.netlify.ringiva.data.preferences.EchoCancellationPolicy.EC_TAIL_MS
 
     /** Tail length last applied via AudDevManager.setEcOptions, or null if
      *  never applied in this process. Used so applyEchoCancellation only
      *  re-applies when the desired state changes — setEcOptions restarts
-     *  the sound device, so it must never be called repeatedly. Reset to
-     *  null when a call disconnects so the next call re-applies once. */
+     *  the sound device, so it must never be called repeatedly. NOT reset
+     *  on disconnect (FIX 1.1.23): the guard also reads the device's
+     *  actual ecTail, so a per-call re-apply is a no-op when the state
+     *  already matches instead of restarting the device every call. */
     @Volatile
     private var lastAppliedEcTailMs: Long? = null
 
@@ -79,6 +94,28 @@ object SipEngine {
         internal set
     var audioRouter: SipAudioRouter? = null
         internal set
+
+    /**
+     * The route the user explicitly chose for the current call (FIX
+     * 1.1.23, DialDuo 9a6e550), set from AudioRouteManager.setRoute —
+     * the single choke point for toggle, chooser and programmatic
+     * sets. SipAudioRouter.routeAudioToDefault honours it, so an
+     * explicit earpiece choice is no longer overridden by
+     * auto-Bluetooth when the call connects. Cleared on disconnect so
+     * the next call starts from the default again.
+     */
+    @Volatile
+    var preferredAudioRoute: app.netlify.ringiva.audio.AudioDeviceRoute? = null
+        private set
+
+    fun setPreferredAudioRoute(route: app.netlify.ringiva.audio.AudioDeviceRoute?) {
+        preferredAudioRoute = route
+    }
+
+    /** True only when the native endpoint and Android audio manager are
+     *  both ready for an incoming-call delegate to be created safely. */
+    internal fun isReadyForIncomingCall(): Boolean =
+        endpoint != null && ::audioManager.isInitialized
 
     internal val accountMap = ConcurrentHashMap<Long, SipAccountDelegate>()
     internal val accountConfigs = ConcurrentHashMap<Long, SipAccountEntity>()
@@ -191,14 +228,22 @@ object SipEngine {
         return result
     }
 
+    // FIX (1.1.23, DialDuo 6ee2d6b): guard thread creation — the old
+    // unsynchronised check-then-create let two concurrent init() callers
+    // create two HandlerThreads and orphan one while pjsipHandler
+    // pointed at the other.
+    private val pjsipThreadLock = Any()
+
     private fun ensurePjsipThread() {
-        if (pjsipThread != null && pjsipThread?.isAlive == true && pjsipHandler != null) return
-        val t = HandlerThread("RingivaPjsipThread").apply { start() }
-        pjsipThread = t
-        pjsipHandler = Handler(t.looper)
-        pjsipHandler?.post {
-            registerCurrentThreadEx()
-            SipLogger.log(TAG, "PJSIP worker thread ready: ${Thread.currentThread().name}")
+        synchronized(pjsipThreadLock) {
+            if (pjsipThread != null && pjsipThread?.isAlive == true && pjsipHandler != null) return
+            val t = HandlerThread("RingivaPjsipThread").apply { start() }
+            pjsipThread = t
+            pjsipHandler = Handler(t.looper)
+            pjsipHandler?.post {
+                registerCurrentThreadEx()
+                SipLogger.log(TAG, "PJSIP worker thread ready: ${Thread.currentThread().name}")
+            }
         }
     }
 
@@ -247,6 +292,11 @@ object SipEngine {
         synchronized(initLock) {
             if (endpoint != null) return
 
+            // FIX (1.1.23, DialDuo 1f34fea): track the created native
+            // endpoint so a failure after libCreate() cleans it up
+            // instead of leaking a half-initialised native endpoint
+            // that a later init() would retry on top of.
+            var createdEndpoint: Endpoint? = null
             try {
                 if (!isLibraryLoaded) {
                     try {
@@ -264,6 +314,7 @@ object SipEngine {
                 }
 
                 val ep = Endpoint()
+                createdEndpoint = ep
                 ep.libCreate()
 
                 val epCfg = EpConfig().apply {
@@ -273,25 +324,29 @@ object SipEngine {
                     medConfig.apply {
                         clockRate = 16000
                         sndClockRate = 48000
-                        // Echo cancellation: PJSIP software EC (Speex AEC —
-                        // the only software EC compiled into libpjsua2.so;
-                        // WebRTC AEC is not in this build). ecTailLen is the
-                        // tail in milliseconds; 0 DISABLES echo cancellation
-                        // entirely. It was 0, so the remote party heard
-                        // their own voice repeated back (worst on
-                        // loudspeaker). 200 ms is the pjsua default tail.
-                        // DialDuo ships the same 0 (relying on device HAL
-                        // AEC, which does not apply on this user's Vivo) —
-                        // do not copy that fault. ecOptions 0 =
+                        // Echo cancellation: software EC OFF by default
+                        // (FIX 1.1.23, DialDuo parity). ecTailLen 0
+                        // disables PJSIP's Speex canceller; the phone
+                        // HAL's own AEC/NS/AGC (MODE_IN_COMMUNICATION)
+                        // handles echo. Running both double-processed
+                        // the TX path and the remote party heard the
+                        // voice garbled/cut/tangled (earpiece and
+                        // loudspeaker). The Settings → Call Quality AEC
+                        // toggle can still turn the Speex canceller on
+                        // (200 ms tail via setEcOptions) if loudspeaker
+                        // echo returns. ecOptions 0 =
                         // PJMEDIA_ECHO_DEFAULT.
                         ecOptions = 0
-                        ecTailLen = EC_TAIL_MS
+                        ecTailLen = 0
                         noVad = true
-                        quality = 7
+                        // DialDuo parity (FIX 1.1.23): quality 8,
+                        // jbMaxPre 200 (was unset = PJSIP default).
+                        quality = 8
                         channelCount = 1
                         audioFramePtime = 20
                         jbInit = 60
                         jbMinPre = 60
+                        jbMaxPre = 200
                         jbMax = 400
                     }
 
@@ -299,10 +354,16 @@ object SipEngine {
                         // Real app version from the build (was a hardcoded "Ringiva/2.0").
                         userAgent = "Ringiva/${BuildConfig.VERSION_NAME} (Android; Kotlin)"
                         maxCalls = 4
-                        try {
-                            stunServer.add("stun.l.google.com:19302")
-                            stunServer.add("stun.cloudflare.com:3478")
-                        } catch (_: Throwable) {}
+                        // FIX (1.1.23, DialDuo 5363a0d): NO endpoint
+                        // STUN servers here. PJSIP probes uaConfig
+                        // STUN servers synchronously during libInit(),
+                        // stalling the PJSIP thread 10–16+ s on networks
+                        // that drop UDP STUN and timing out engine init
+                        // / account setup. Signalling STUN is already
+                        // disabled per account (sipStunUse), so the
+                        // endpoint list bought nothing. If ICE/TURN is
+                        // ever wired per account, STUN returns via the
+                        // account config, not endpoint uaConfig.
                     }
                 }
 
@@ -342,6 +403,16 @@ object SipEngine {
 
             } catch (e: Throwable) {
                 SipLogger.log(TAG, "PJSIP Endpoint initialization failed: ${e.message}", true)
+                // Clean up the half-created native endpoint (see above)
+                // so a later init() starts from a clean state — but
+                // only if it never became the live endpoint. If
+                // `endpoint` was already assigned, init effectively
+                // succeeded and the live endpoint must be left alone.
+                val failed = createdEndpoint
+                if (failed != null && endpoint !== failed) {
+                    try { failed.libDestroy() } catch (_: Throwable) {}
+                    try { failed.delete() } catch (_: Throwable) {}
+                }
             }
         }
     }
@@ -402,9 +473,40 @@ object SipEngine {
 
     fun addAccount(account: SipAccountEntity, overridePassword: String? = null): Boolean {
         SipLogger.log(TAG, "addAccount: id=${account.id} user=${account.sipUsername} registrar=${SipRegistrar.registrarUri(account)}")
-        return runOnPjsipThreadAndWait {
+        val result = runOnPjsipThreadAndWait {
             addAccountOnPjsipThread(account, overridePassword)
-        } ?: false
+        }
+        if (result == null) {
+            // FIX (1.1.23, DialDuo 10a8b87): a busy/timed-out PJSIP
+            // thread used to return false silently and leave whatever
+            // stale badge was already showing. Say so honestly. Do
+            // not overwrite a more specific status the worker may have
+            // set before timing out (Password Unreadable / Needs
+            // Attention / Authentication Failed).
+            val currentStatus = _accountStatuses.value[account.id]
+            val msg = "SIP engine busy — account update timed out. Please try again."
+            lastCallError = msg
+            SipLogger.log(TAG, "addAccount ${account.id}: PJSIP thread busy/timed out", true)
+            if (currentStatus != "Password Unreadable" &&
+                currentStatus != "Needs Attention" &&
+                currentStatus != "Authentication Failed"
+            ) {
+                setAccountStatus(account.id, "Engine Busy")
+                if (::appContext.isInitialized) {
+                    engineScope.launch {
+                        try {
+                            RingivaDatabase.getInstance(appContext).sipAccountDao()
+                                .updateRegistrationStatus(
+                                    account.id, "Engine Busy", msg, 0,
+                                    System.currentTimeMillis()
+                                )
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+            return false
+        }
+        return result
     }
 
     private fun addAccountOnPjsipThread(account: SipAccountEntity, overridePassword: String? = null): Boolean {
@@ -418,6 +520,19 @@ object SipEngine {
         // FIX (1.1.17): normalise the row in memory first, so every field
         // below (host, port, proxy) comes from one consistent state.
         val acc = SipRegistrar.normalised(account)
+
+        // FIX (1.1.23, DialDuo 5363a0d): validate at entry, before
+        // touching the old delegate. Boot load already marks unusable
+        // rows "Needs Attention"; this is defence in depth for the
+        // save/test paths — fail cleanly with the honest reason
+        // instead of creating a broken account that times out.
+        val problem = SipRegistrar.validationProblem(acc)
+        if (problem != null) {
+            lastCallError = problem
+            SipLogger.log(TAG, "addAccount ${acc.id}: $problem; keeping last-good delegate", true)
+            setAccountStatus(acc.id, "Needs Attention")
+            return false
+        }
 
         // FIX (1.1.17): validate the stored password BEFORE deleting the old
         // delegate. Before this fix the check ran after the delete, so a
@@ -467,16 +582,13 @@ object SipEngine {
                     true
                 )
             }
-            val cleanProxy = acc.outboundProxy.trim().removePrefix("sip:").removePrefix("sips:")
+            // FIX (1.1.23): one sanitised proxy URI from SipRegistrar
+            // (scheme/userinfo/whitespace stripped, no duplicate
+            // ;transport=). Null = no proxy configured.
+            val proxyUri = SipRegistrar.proxyUri(acc)
 
             val acfg = AccountConfig().apply {
                 idUri = "sip:$cleanUsername@$cleanDomain"
-
-                val transportSuffix = when (acc.transport.uppercase()) {
-                    "TCP" -> ";transport=tcp"
-                    "TLS" -> ";transport=tls"
-                    else -> ""
-                }
 
                 regConfig.registrarUri = registrarUri
 
@@ -499,18 +611,35 @@ object SipEngine {
                     natConfig.contactUseSrcPort = 1
                     natConfig.viaRewriteUse = 1
                     natConfig.sdpNatRewriteUse = 1
+                    // FIX (1.1.23): wire the account's ICE/TURN fields,
+                    // which were stored but never reached PJSIP.
+                    // OPT-IN ONLY, so existing accounts are untouched:
+                    // iceEnabled defaults false and turnServer defaults
+                    // blank, and in that state nothing here runs — the
+                    // engine keeps exactly today's behaviour (including
+                    // pjsua's own ICE default, whatever it is on this
+                    // build). Only an account that explicitly enables
+                    // ICE or names a TURN server gets them applied.
+                    // mediaStunUse is deliberately left at the pjsua
+                    // default: endpoint STUN servers are already
+                    // configured and media NAT behaviour must not change
+                    // in this build. SRTP has no account field, so
+                    // mediaConfig.srtpUse also stays at its default.
+                    if (acc.iceEnabled) {
+                        natConfig.iceEnabled = true
+                    }
+                    val turnServer = acc.turnServer.trim()
+                    if (turnServer.isNotBlank()) {
+                        natConfig.turnEnabled = true
+                        natConfig.turnServer = turnServer
+                    }
                 } catch (_: Throwable) {}
 
                 val authUser = acc.authUsername.ifBlank { cleanUsername }
                 val cred = AuthCredInfo("digest", "*", authUser, 0, password)
                 sipConfig.authCreds.add(cred)
 
-                if (cleanProxy.isNotBlank()) {
-                    val proxyUri = if (cleanProxy.contains(";lr")) {
-                        "sip:$cleanProxy"
-                    } else {
-                        "sip:$cleanProxy$transportSuffix;lr"
-                    }
+                if (proxyUri != null) {
                     sipConfig.proxies.add(proxyUri)
                 }
 
@@ -547,7 +676,7 @@ object SipEngine {
             accountConfigs[acc.id] = acc
 
             SipLogger.log(TAG, "Account ${acc.id} added and registering to ${acfg.regConfig.registrarUri}" +
-                if (cleanProxy.isNotBlank()) " via outbound proxy sip:$cleanProxy" else "")
+                if (proxyUri != null) " via outbound proxy $proxyUri" else "")
             return true
         } catch (e: Throwable) {
             SipLogger.log(TAG, "Failed to create account ${acc.id}: ${e.message}", true)
@@ -627,9 +756,42 @@ object SipEngine {
             registerCurrentThreadEx()
             val now = System.currentTimeMillis()
             accountMap.forEach { (id, delegate) ->
-                val event = regEvents[id]
+                var event = regEvents[id]
+                // FIX (1.1.23, DialDuo 10a8b87): reconcile with the
+                // live native account state before deciding. The last
+                // callback can be stale while PJSIP itself already
+                // knows the truth (registered, or auth-failed). A
+                // reconciled error is stamped like a real onRegState
+                // event under the current epoch, so the auth-failed
+                // no-auto-retry rule and testRegistration see the same
+                // truth. A reconciled "Registered" is NOT stamped:
+                // native state alone does not prove the NAT binding is
+                // fresh, so a stale event still triggers the existing
+                // foreground repair below.
+                try {
+                    val ai = delegate.info
+                    if (ai != null) {
+                        val nativeCode = try { ai.regStatus?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
+                        val nativeStatus = app.netlify.ringiva.service.RegistrationHealthPolicy
+                            .statusForRegistration(ai.regIsActive, nativeCode)
+                        if (nativeStatus != "Registered" && nativeStatus != "Registering" &&
+                            nativeStatus != event?.status
+                        ) {
+                            setAccountStatus(id, nativeStatus)
+                            recordRegEvent(id, nativeStatus, nativeCode)
+                            event = regEvents[id]
+                            SipLogger.log(
+                                TAG,
+                                "Foreground refresh: reconciled account $id to native status $nativeStatus ($nativeCode)",
+                                true
+                            )
+                        }
+                    }
+                } catch (e: Throwable) {
+                    SipLogger.log(TAG, "Foreground refresh: native reconcile failed for account $id: ${e.message}", true)
+                }
                 if (!app.netlify.ringiva.service.RegistrationHealthPolicy
-                        .shouldReRegisterOnForeground(event?.atMs, event?.status, now)
+                        .needsNetworkRecovery(event?.atMs, event?.status, now, isLiveInEngine = true)
                 ) {
                     return@forEach
                 }
@@ -747,16 +909,13 @@ object SipEngine {
                     SipLogger.log(TAG, "handleIpChange: re-register failed: ${e.message}", true)
                 }
             }
-            // Re-establish media for any in-progress call.
+            // Re-establish media for any in-progress call. Final
+            // upstream form (FIX 1.1.23): reopen only missing devices,
+            // EC applied before bridging, bridge rebuilt — a healthy
+            // device is never restarted (restarting tears bridges).
             callMap.keys.toList().forEach { callId ->
                 try {
-                    // ORDER MATTERS (DialDuo): restarting the sound device
-                    // tears down existing startTransmit bridges, so the
-                    // device + EC must be forced FIRST, then the bridges
-                    // re-established with fresh media objects.
-                    forceAudioDevicesForCall()
-                    applyEchoCancellation()
-                    reconnectAudioPathForCall(callId)
+                    reopenAndBridgeCallAudio(callId, "ip-change")
                     SipLogger.log(TAG, "handleIpChange: reconnected audio for active callId=$callId", false)
                 } catch (e: Throwable) {
                     SipLogger.log(TAG, "handleIpChange: failed to reconnect audio for callId=$callId: ${e.message}", true)
@@ -768,80 +927,136 @@ object SipEngine {
     }
 
     /**
-     * Restarts the PJSIP sound device with auto-selection. Re-applying
-     * setCaptureDev/setPlaybackDev restarts the device even for the same
-     * value (-1), which re-opens the mic and ensures the conference-bridge
-     * startTransmit() calls operate against a live capture device.
-     * Ported from DialDuo's forceAudioDevicesForCall. Must run on the
-     * PJSIP thread.
+     * Capture device media, or null when the capture device is not
+     * open (FIX 1.1.23, DialDuo f69d4fc safe accessors). The raw
+     * getter can throw or hand back a media with an invalid port when
+     * no device is open; both mean "missing".
      */
-    private fun forceAudioDevicesForCall() {
-        try {
-            val adm = endpoint?.audDevManager() ?: return
-            val devs = adm.enumDev()
-            val names = (0 until devs.size.toInt()).map { i ->
-                val info = try { devs.get(i) } catch (_: Throwable) { null }
-                "${i}:${info?.name}"
-            }.joinToString(", ")
-            adm.setCaptureDev(-1)
-            adm.setPlaybackDev(-1)
-            SipLogger.log(TAG, "Call audio: restarted sound device (auto-select). Available: [$names]", false)
-        } catch (e: Throwable) {
-            SipLogger.log(TAG, "forceAudioDevicesForCall failed: ${e.message}", true)
-        }
+    private fun safeCaptureDevMedia(adm: AudDevManager): AudioMedia? = try {
+        adm.captureDevMedia?.takeIf { it.portId >= 0 }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Playback twin of [safeCaptureDevMedia]. */
+    private fun safePlaybackDevMedia(adm: AudDevManager): AudioMedia? = try {
+        adm.playbackDevMedia?.takeIf { it.portId >= 0 }
+    } catch (_: Throwable) {
+        null
     }
 
     /**
-     * Re-establishes the bidirectional audio path (device -> call, call ->
-     * device) for an active call. Used after network switches and un-hold,
-     * where pjsua does not always re-fire onCallMediaState with a usable
-     * media state. Ported from DialDuo's reconnectAudioPathForCall, adapted
-     * to Ringiva's session model (ActiveCallSession + RecordingManager).
-     * Safe to call from any thread (posts to the PJSIP thread).
+     * Reopens the sound device ONLY if capture or playback media is
+     * missing, applies the EC preference before bridging, then
+     * rebuilds the call audio bridge (FIX 1.1.23 — DialDuo 64434ec in
+     * its final f69d4fc form, with Ringiva's EC policy: the guarded
+     * [applyEchoCancellationLocked], never a hardcoded setEcOptions).
+     *
+     * The old code restarted the device unconditionally on IP change
+     * and re-applied EC after bridging on every call — restarting
+     * tears down startTransmit bridges and disturbs the TX path. A
+     * healthy live stream is now never restarted.
+     *
+     * Audio focus is requested outside [pjsipLock] (it can block on
+     * some OEMs); DTMF flush runs after the lock. Safe to call from
+     * any thread (posts to the PJSIP thread). Callers: call CONFIRMED,
+     * un-hold, IP change, route change.
      */
-    fun reconnectAudioPathForCall(callId: Int) {
+    fun reopenAndBridgeCallAudio(callId: Int, reason: String) {
+        try {
+            audioRouter?.requestAudioFocus()
+        } catch (_: Throwable) {}
         runOnPjsipThread {
             registerCurrentThreadEx()
             synchronized(pjsipLock) {
                 try {
-                    val call = callMap[callId] ?: return@runOnPjsipThread
-                    val ci = call.info
                     val adm = endpoint?.audDevManager() ?: return@runOnPjsipThread
-                    val captureMedia = adm.captureDevMedia
-                    val playbackMedia = adm.playbackDevMedia
-                    audioRouter?.requestAudioFocus()
-                    for (i in 0 until ci.media.size.toInt()) {
-                        val mi = ci.media.get(i)
-                        if (mi.type != pjmedia_type.PJMEDIA_TYPE_AUDIO) continue
-                        if (mi.status != pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) continue
-                        val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
-                        // Correct PJSIP directions: RX = call media ->
-                        // playback (speaker); TX = capture (mic) -> call.
-                        aud.startTransmit(playbackMedia)
-                        captureMedia.startTransmit(aud)
-                        // Re-apply TX gain so a previous mute state is
-                        // respected (0 = muted, MIC_GAIN_REAL otherwise),
-                        // and the RX (listening) level (DialDuo parity).
-                        val session = _activeCall.value
-                        aud.adjustTxLevel(if (session?.isMuted == true) 0f else SipAudioController.MIC_GAIN_REAL)
-                        aud.adjustRxLevel(
-                            SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                    val hasCapture = safeCaptureDevMedia(adm) != null
+                    val hasPlayback = safePlaybackDevMedia(adm) != null
+                    if (AudioReopenPolicy.shouldRestartAudioDevices(hasCapture, hasPlayback)) {
+                        SipLogger.log(
+                            TAG,
+                            "reopenAndBridgeCallAudio($reason): reopening missing device(s) " +
+                                "capture=${!hasCapture} playback=${!hasPlayback}",
+                            false
                         )
-                        // Recording: bridge both directions into the
-                        // recorder again if it is active.
-                        if (RecordingManager.isRecordingActive()) {
-                            RecordingManager.attachCallAudio(aud, captureMedia)
+                        if (!hasCapture) {
+                            try { adm.setCaptureDev(-1) } catch (e: Throwable) {
+                                SipLogger.log(TAG, "setCaptureDev failed: ${e.message}", true)
+                            }
                         }
-                        SipLogger.log(TAG, "reconnectAudioPathForCall: re-established audio path for callId=$callId stream=$i", false)
+                        if (!hasPlayback) {
+                            try { adm.setPlaybackDev(-1) } catch (e: Throwable) {
+                                SipLogger.log(TAG, "setPlaybackDev failed: ${e.message}", true)
+                            }
+                        }
+                        // A reopened device needs the EC state re-applied
+                        // before bridging (forget the last-applied tail
+                        // so the guard compares against reality).
+                        lastAppliedEcTailMs = null
                     }
-                    // Media is ACTIVE again — flush any DTMF keyed while
-                    // the path was down.
-                    SipAudioController.flushPendingDtmf()
+                    // EC before bridge, once, guarded: a no-op (no device
+                    // restart) when the tail already matches.
+                    applyEchoCancellationLocked()
+                    rebuildBridgeLocked(callId)
                 } catch (e: Throwable) {
-                    SipLogger.log(TAG, "reconnectAudioPathForCall failed for callId=$callId: ${e.message}", true)
+                    SipLogger.log(TAG, "reopenAndBridgeCallAudio($reason) failed for callId=$callId: ${e.message}", true)
                 }
             }
+            // Media is ACTIVE again — flush any DTMF keyed while the
+            // path was down (after the lock, DialDuo 64434ec).
+            SipAudioController.flushPendingDtmf()
         }
+    }
+
+    /**
+     * Rebuilds the bidirectional bridge (device -> call, call ->
+     * device) for an active call, re-applies gains (mute-aware) and
+     * re-attaches the recorder if active. Must run on the PJSIP
+     * thread under [pjsipLock].
+     */
+    private fun rebuildBridgeLocked(callId: Int) {
+        val call = callMap[callId] ?: return
+        val ci = call.info
+        val adm = endpoint?.audDevManager() ?: return
+        val captureMedia = safeCaptureDevMedia(adm) ?: return
+        val playbackMedia = safePlaybackDevMedia(adm) ?: return
+        for (i in 0 until ci.media.size.toInt()) {
+            val mi = ci.media.get(i)
+            if (mi.type != pjmedia_type.PJMEDIA_TYPE_AUDIO) continue
+            if (mi.status != pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) continue
+            // Null-safe typecast (FIX 1.1.23).
+            val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
+                ?: continue
+            // Correct PJSIP directions: RX = call media ->
+            // playback (speaker); TX = capture (mic) -> call.
+            aud.startTransmit(playbackMedia)
+            captureMedia.startTransmit(aud)
+            // Re-apply TX gain so a previous mute state is
+            // respected (0 = muted, MIC_GAIN_REAL otherwise),
+            // and the RX (listening) level (DialDuo parity).
+            val session = _activeCall.value
+            aud.adjustTxLevel(if (session?.isMuted == true) 0f else SipAudioController.MIC_GAIN_REAL)
+            aud.adjustRxLevel(
+                SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+            )
+            // Recording: bridge both directions into the
+            // recorder again if it is active.
+            if (RecordingManager.isRecordingActive()) {
+                RecordingManager.attachCallAudio(aud, captureMedia)
+            }
+            SipLogger.log(TAG, "rebuildBridgeLocked: re-established audio path for callId=$callId stream=$i", false)
+        }
+    }
+
+    /**
+     * Re-establishes the bidirectional audio path for an active call.
+     * Kept for existing callers; delegates to
+     * [reopenAndBridgeCallAudio] (final upstream form, FIX 1.1.23).
+     * Safe to call from any thread.
+     */
+    fun reconnectAudioPathForCall(callId: Int) {
+        reopenAndBridgeCallAudio(callId, "reconnect")
     }
 
     fun startOutgoingCall(
@@ -865,19 +1080,18 @@ object SipEngine {
         }
         SipLogger.log(TAG, "[OUTGOING-CALL-FLOW][Step 2/6] Selected account: id=${chosenAcc.id}, name='${chosenAcc.accountName}', server='${chosenAcc.sipServer}'")
 
-        // Determine destination SIP URI. DialDuo parity (formatDialUri /
-        // formatSipUri): the URI handed to pjsua_call_make_call must never
-        // contain whitespace. History stores display-formatted numbers
-        // ("+91 97756 63225"), so sanitise here as the last line of defence
-        // no matter which caller path supplied the number.
-        val cleanDest = dest.filter { !it.isWhitespace() }
-        val destinationUri = when {
-            cleanDest.startsWith("sip:", ignoreCase = true) || cleanDest.startsWith("sips:", ignoreCase = true) -> cleanDest
-            cleanDest.contains("@") -> "sip:$cleanDest"
-            // FIX (1.1.17): outgoing calls use the same single resolver as
-            // registration, so a call can never go to the stale domain while
-            // REGISTER goes to the server (or vice versa).
-            else -> "sip:$cleanDest@${SipRegistrar.resolveRegistrarHost(chosenAcc)}"
+        // Determine destination SIP URI via the pure SipDialPolicy
+        // (FIX 1.1.23, DialDuo d1d539e): whitespace + control chars
+        // stripped (history stores display-formatted numbers like
+        // "+91 97756 63225"), explicit URI passthrough, plain numbers
+        // addressed to the single-resolver registrar host (FIX 1.1.17).
+        val destinationUri = SipDialPolicy.formatDialUri(
+            dest, SipRegistrar.resolveRegistrarHost(chosenAcc)
+        )
+        if (!SipDialPolicy.hasDialableUserPart(destinationUri)) {
+            SipLogger.log(TAG, "[OUTGOING-CALL-FLOW-ERR] Destination has no dialable user part: '$destinationUri'", true)
+            lastCallError = "Please enter a valid phone number or SIP URI."
+            return false
         }
         SipLogger.log(TAG, "[OUTGOING-CALL-FLOW][Step 3/6] Resolved destinationUri: '$destinationUri'")
 
@@ -1308,8 +1522,10 @@ object SipEngine {
     }
 
     internal fun updateActiveCallSession(block: (ActiveCallSession) -> ActiveCallSession) {
-        val current = _activeCall.value ?: return
-        _activeCall.value = block(current)
+        // FIX (1.1.23, DialDuo 5b41acd principle): atomic update — the
+        // old read-modify-write could lose a concurrent update from
+        // another thread (PJSIP callbacks vs UI actions).
+        _activeCall.update { current -> current?.let(block) }
     }
 
     internal fun setIncomingCallSession(session: ActiveCallSession?) {
@@ -1321,20 +1537,22 @@ object SipEngine {
     }
 
     internal fun setAccountStatus(accountId: Long, status: String) {
-        val map = _accountStatuses.value.toMutableMap()
-        map[accountId] = status
-        _accountStatuses.value = map
+        // Atomic (see updateActiveCallSession).
+        _accountStatuses.update { it + (accountId to status) }
     }
 
     internal fun onCallDisconnectedInternal(callId: Int, statusCode: Int, reasonMsg: String) {
         stopCallTimer()
-        resetAppliedEcState()
+        // Next call starts from the default route again (FIX 1.1.23).
+        preferredAudioRoute = null
         SipAudioController.clearPendingDtmf()
         releaseIncomingWakeLock()
         if (::appContext.isInitialized && RecordingManager.isRecordingActive()) {
             RecordingManager.stopRecording(appContext)
         }
-        audioRouter?.restoreAudio()
+        // Delayed + guarded reset (FIX 1.1.23): 486/487 get a longer
+        // delay so the busy tone is not cut off.
+        audioRouter?.restoreAudio(statusCode)
 
         val session = _activeCall.value ?: _incomingCall.value ?: lastActiveSessionForHistory
         // The SIP call ended without the Telecom Connection being
@@ -1600,12 +1818,14 @@ object SipEngine {
 
     /**
      * Lists ONLY the codecs the PJSIP engine actually reports via
-     * [Endpoint.codecEnum], applies the persisted enable/disable state to the
-     * engine via [Endpoint.codecSetPriority] (0 = disabled, otherwise a
-     * descending priority preserving the metadata order), and returns the
-     * applied list. Returns null when the endpoint is not running.
-     * A codec whose priority cannot be applied is left out of the returned
-     * list (its toggle disappears) and the failure is logged.
+     * [Endpoint.codecEnum], applies an explicit priority to EVERY
+     * reported codec via [Endpoint.codecSetPriority] (see
+     * [CodecRegistry.enginePriority]; 0 = disabled), and returns the
+     * applied list of codecs that have registry metadata (what the
+     * Settings screen shows). Returns null when the endpoint is not
+     * running. A metadata codec whose priority cannot be applied is
+     * left out of the returned list (its toggle disappears) and the
+     * failure is logged.
      */
     fun getEngineCodecs(): List<SipCodec>? {
         return runOnPjsipThreadAndWait<List<SipCodec>?> {
@@ -1631,32 +1851,32 @@ object SipEngine {
                 SipLogger.log(TAG, "codecEnum failed: ${e.message}", true)
                 return@runOnPjsipThreadAndWait null
             }
-            val pairs = reported.mapNotNull { engineId ->
+            // FIX (1.1.23): explicit priority for EVERY reported codec.
+            // Codecs without registry metadata (Speex, G7221, L16,
+            // telephone-event) used to be left at the engine-default
+            // priority; now telephone-event is enabled for DTMF and the
+            // rest are explicitly disabled. They still get no Settings
+            // toggle (not in the returned list) — UI unchanged.
+            val pairs = mutableListOf<Pair<SipCodec, String>>()
+            for (engineId in reported) {
                 val meta = CodecRegistry.metadataForEngineCodec(engineId)
-                if (meta == null) {
-                    SipLogger.log(TAG, "Codec $engineId reported by PJSIP has no metadata; leaving it at the engine default priority with no toggle", false)
-                    null
-                } else {
-                    meta to engineId
-                }
-            }.sortedBy { (meta, _) -> meta.priority }
-            val out = mutableListOf<SipCodec>()
-            for ((index, pair) in pairs.withIndex()) {
-                val (meta, engineId) = pair
-                val isEnabled = !disabled.contains(meta.id)
-                val priority: Short = if (isEnabled) {
-                    (100 - index).coerceAtLeast(1).toShort()
-                } else {
-                    0
-                }
+                val baseId = CodecRegistry.engineCodecBaseId(engineId)
+                val userDisabled = meta != null && disabled.contains(meta.id)
+                val priority = CodecRegistry.enginePriority(baseId, userDisabled)
                 try {
                     ep.codecSetPriority(engineId, priority)
                 } catch (e: Throwable) {
-                    SipLogger.log(TAG, "codecSetPriority failed for $engineId: ${e.message}; removing its toggle", true)
+                    SipLogger.log(TAG, "codecSetPriority failed for $engineId: ${e.message}" +
+                        if (meta != null) "; removing its toggle" else "", true)
                     continue
                 }
-                out.add(meta.copy(isEnabled = isEnabled))
+                if (meta != null) {
+                    pairs.add(meta to engineId)
+                }
             }
+            val out = pairs
+                .sortedBy { (meta, _) -> meta.priority }
+                .map { (meta, _) -> meta.copy(isEnabled = !disabled.contains(meta.id)) }
             out
         }
     }
@@ -1670,24 +1890,27 @@ object SipEngine {
     }
 
     /**
-     * The user's echo-cancellation preference (default ON). Read from
-     * SharedPreferences; true when the engine has never been configured.
+     * The user's echo-cancellation preference (default OFF since 1.1.23).
+     * Read from SharedPreferences; false when the engine has never been
+     * configured.
      */
     fun isEchoCancellationEnabled(): Boolean = try {
         app.netlify.ringiva.data.preferences.RingivaPreferences(appContext).isEchoCancellationEnabled()
     } catch (_: Throwable) {
-        true
+        false
     }
 
     /**
      * Applies the user's AEC preference to the running engine via
      * AudDevManager.setEcOptions(tail, options). Runs on the PJSIP thread.
-     * Only re-applies when the desired tail differs from the last applied
-     * one — setEcOptions restarts the sound device, so calling it on every
-     * call event would stutter the audio. Callers: setEchoCancellation
-     * (preference change), SipCallDelegate.onCallMediaState (once per call,
-     * after the sound device is open — pjsua only honours EC when the
-     * device opens, and init-time medConfig was observed not to stick).
+     * Only calls setEcOptions when the desired tail differs from the
+     * device's ACTUAL current tail (adm.ecTail, DialDuo's Dec 16 guard)
+     * — setEcOptions restarts the sound device, so calling it when the
+     * state already matches would restart the device for nothing (the
+     * old code did that once per call). Callers: setEchoCancellation
+     * (preference change), SipCallDelegate.onCallMediaState (before
+     * bridging, so a needed restart cannot tear live bridges),
+     * handleIpChangeLocked (before re-bridging).
      */
     fun applyEchoCancellation() {
         // Thread-aware: callers on the PJSIP thread (handleIpChange,
@@ -1704,10 +1927,22 @@ object SipEngine {
     private fun applyEchoCancellationLocked() {
         registerCurrentThreadEx()
         val enabled = isEchoCancellationEnabled()
-        val tail = if (enabled) EC_TAIL_MS else 0
-        if (lastAppliedEcTailMs == tail) return
+        val tail = app.netlify.ringiva.data.preferences.EchoCancellationPolicy
+            .desiredTailMs(enabled)
         try {
             val adm = endpoint?.audDevManager() ?: return
+            // FIX (1.1.23): compare against the device's ACTUAL tail.
+            // When it already matches (the default OFF path: medConfig
+            // tail 0, preference off), setEcOptions is never called and
+            // the sound device is never restarted for EC. Falls back to
+            // the last-applied value if the readback fails.
+            val currentTail = try { adm.ecTail } catch (_: Throwable) { lastAppliedEcTailMs }
+            if (!app.netlify.ringiva.data.preferences.EchoCancellationPolicy
+                    .shouldApply(tail, currentTail)
+            ) {
+                lastAppliedEcTailMs = tail
+                return
+            }
             adm.setEcOptions(tail, 0)
             lastAppliedEcTailMs = tail
             SipLogger.log(
@@ -1731,11 +1966,5 @@ object SipEngine {
                 .setEchoCancellationEnabled(enabled)
         } catch (_: Throwable) {}
         applyEchoCancellation()
-    }
-
-    /** Forgets the last-applied EC tail so the next call re-applies it once
-     *  when its media becomes active. Called on call disconnect. */
-    internal fun resetAppliedEcState() {
-        lastAppliedEcTailMs = null
     }
 }

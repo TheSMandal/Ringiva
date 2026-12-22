@@ -17,13 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class AudioDeviceRoute {
-    EARPIECE,
-    SPEAKERPHONE,
-    BLUETOOTH,
-    WIRED_HEADSET
-}
-
 /** The Speaker button's route list, in tap order: Earpiece (normal
  *  speaker) → Loudspeaker → Bluetooth. Bluetooth is in the list ONLY
  *  when a Bluetooth audio device is actually connected — it is never
@@ -214,21 +207,41 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
             if (proximityWakeLock?.isHeld == true) {
                 try { proximityWakeLock?.release() } catch (_: Exception) {}
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            }
-            audioManager.mode = AudioManager.MODE_NORMAL
-            audioManager.isSpeakerphoneOn = false
-            try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
-            audioManager.isBluetoothScoOn = false
+            // Next call starts from the default route again (FIX 1.1.23).
+            app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(null)
             _currentRoute.value = AudioDeviceRoute.EARPIECE
             _isNearFace.value = false
+            // FIX (1.1.23, DialDuo 9a6e550): the AudioManager reset is
+            // delayed 500 ms and skipped if a new call started inside
+            // the window — an immediate reset tore down a successor
+            // call's audio mode. Proximity/route state above stays
+            // immediate; only the AudioManager mode/device reset waits.
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (app.netlify.ringiva.sip.SipEngine.activeCall.value != null ||
+                    app.netlify.ringiva.sip.SipEngine.incomingCall.value != null
+                ) {
+                    Log.d(TAG, "stopCallAudio reset skipped: a new call is live")
+                    return@postDelayed
+                }
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        audioManager.clearCommunicationDevice()
+                    }
+                    audioManager.mode = AudioManager.MODE_NORMAL
+                    audioManager.isSpeakerphoneOn = false
+                    try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
+                    audioManager.isBluetoothScoOn = false
+                } catch (e: Exception) {
+                    Log.e(TAG, "stopCallAudio delayed reset error: ${e.message}")
+                }
+            }, 500L)
         } catch (e: Exception) {
             Log.e(TAG, "stopCallAudio error: ${e.message}")
         }
     }
 
     fun setRoute(route: AudioDeviceRoute) {
+        val previousRoute = _currentRoute.value
         try {
             when (route) {
                 AudioDeviceRoute.EARPIECE -> {
@@ -298,6 +311,31 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                     try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
                     audioManager.isBluetoothScoOn = false
                     _currentRoute.value = AudioDeviceRoute.WIRED_HEADSET
+                }
+            }
+            // FIX (1.1.23, DialDuo 9a6e550): remember the applied route
+            // as the user's preference so routeAudioToDefault cannot
+            // override it (e.g. auto-Bluetooth over an explicit
+            // earpiece choice) when the call connects. This is the
+            // single choke point: toggle, chooser and programmatic
+            // sets all pass through here.
+            app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(_currentRoute.value)
+            // Route-change audio repair: after the OS settles on the
+            // new communication device (150 ms), rebuild the PJSIP
+            // bridge so audio survives the switch. Only when a call is
+            // live and the route actually changed.
+            val session = app.netlify.ringiva.sip.SipEngine.activeCall.value
+            if (session != null && _currentRoute.value != previousRoute) {
+                val callIdInt = session.callId.toIntOrNull()
+                if (callIdInt != null) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                        // Validity re-check when it fires (FIX 1.1.23):
+                        // the call may have ended inside the window.
+                        if (app.netlify.ringiva.sip.SipEngine.activeCall.value?.callId == session.callId) {
+                            app.netlify.ringiva.sip.SipEngine
+                                .reopenAndBridgeCallAudio(callIdInt, "route-change")
+                        }
+                    }, 150L)
                 }
             }
         } catch (e: Exception) {

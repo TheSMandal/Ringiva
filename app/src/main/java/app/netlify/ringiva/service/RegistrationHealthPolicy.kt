@@ -79,12 +79,54 @@ object RegistrationHealthPolicy {
         lastStatus: String?,
         nowMs: Long
     ): Boolean {
+        // FIX (1.1.23, DialDuo 10a8b87): authentication failure is a
+        // credential problem, not a network problem. Re-REGISTERing on
+        // every foreground cannot fix it and can hammer the registrar /
+        // trigger lockouts. The honest "Authentication Failed" badge
+        // stays until the user corrects the account or explicitly
+        // re-tests/saves it.
+        if (isAuthenticationFailed(lastStatus)) return false
         if (lastStatus == "Registering" && lastRegEventMs != null &&
             nowMs - lastRegEventMs < IN_FLIGHT_GRACE_MS
         ) {
             return false
         }
         return isStale(lastRegEventMs, nowMs)
+    }
+
+    fun isAuthenticationFailed(status: String?): Boolean =
+        status == "Authentication Failed"
+
+    /**
+     * Whether an automatic network/foreground recovery attempt is
+     * appropriate for this registration state. Auth failure never
+     * auto-recovers; a missing live engine delegate always does; a
+     * healthy registration does not; an in-flight REGISTER only does
+     * once it is stuck past the stale window; other errors do when
+     * stale. This mirrors DialDuo's needsNetworkRecovery rule adapted
+     * to Ringiva's status strings and existing stale policy.
+     */
+    fun needsNetworkRecovery(
+        lastRegEventMs: Long?,
+        lastStatus: String?,
+        nowMs: Long,
+        isLiveInEngine: Boolean = true
+    ): Boolean {
+        if (isAuthenticationFailed(lastStatus)) return false
+        if (!isLiveInEngine) return true
+        if (lastStatus == "Registered" && !isStale(lastRegEventMs, nowMs)) return false
+        return shouldReRegisterOnForeground(lastRegEventMs, lastStatus, nowMs)
+    }
+
+    /** Ringiva status string for a native registration outcome. */
+    fun statusForRegistration(isActive: Boolean, statusCode: Int): String = when {
+        isActive || statusCode in 200..299 -> "Registered"
+        statusCode in 100..199 -> "Registering"
+        statusCode == 401 || statusCode == 403 -> "Authentication Failed"
+        statusCode == 408 -> "Request Timeout"
+        statusCode in 500..599 -> "Server Error ($statusCode)"
+        statusCode >= 300 -> "Registration Failed ($statusCode)"
+        else -> "Unregistered"
     }
 
     /**

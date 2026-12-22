@@ -48,6 +48,21 @@ class VoipCallService : Service() {
 
     companion object {
         private const val TAG = "VoipCallService"
+
+        // FIX (1.1.23, DialDuo 0eae460): volume-key ringer silencing.
+        // The running service registers how to silence its ringtone;
+        // MainActivity's volume-key handler calls silenceRinger().
+        // Silencing stops sound+vibration only — the call keeps
+        // ringing visually and stays answerable, and the next call
+        // rings again (startRinging runs fresh per incoming call).
+        @Volatile
+        private var silenceRingerHook: (() -> Unit)? = null
+
+        fun silenceRinger() {
+            try {
+                silenceRingerHook?.invoke()
+            } catch (_: Throwable) {}
+        }
         const val CHANNEL_INCOMING_CALLS = "voiphone_incoming_calls"
         const val CHANNEL_ACTIVE_CALL = "voiphone_active_call"
         // DND-silenced incoming calls: low importance, no sound, no
@@ -180,6 +195,7 @@ class VoipCallService : Service() {
         super.onCreate()
         sipEngine = SipEngine.getInstance(this)
         ringtonePlayer = RingtonePlayer(this)
+        silenceRingerHook = { ringtonePlayer.stopRinging() }
         audioRouteManager = AudioRouteManager(this)
         createNotificationChannels()
 
@@ -743,6 +759,7 @@ class VoipCallService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        silenceRingerHook = null
         ringtonePlayer.stopRinging()
         audioRouteManager.stopCallAudio()
         serviceScope.cancel()

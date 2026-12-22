@@ -122,8 +122,7 @@ class RegistrarResolutionTest {
     }
 
     @Test
-    fun bothPathsAgreeOnOneHost() {
-        // For every row shape, the host registration uses and the host the
+    fun bothPathsAgreeOnOneHost() {        // For every row shape, the host registration uses and the host the
         // test resolves are the same value — the single resolver.
         val rows = listOf(
             account(domain = "stale.example.com", server = "10.22.254.2"),
@@ -136,5 +135,66 @@ class RegistrarResolutionTest {
             assertTrue(host.isNotBlank())
             assertTrue(SipRegistrar.registrarUri(row).contains(host))
         }
+    }
+
+    // ---- FIX (1.1.23, DialDuo 5363a0d): sanitisation rules ----
+
+    @Test
+    fun ownerRowShapeUriByteIdentical() {
+        // The owner's working Alliance row shape (plain host, port 5060,
+        // no proxy) must produce the exact same registrar URI as before
+        // the sanitisation upgrade — registration must not change.
+        val acc = account(domain = "10.22.254.2", server = "10.22.254.2")
+        assertEquals("10.22.254.2", SipRegistrar.resolveRegistrarHost(acc))
+        assertEquals("sip:10.22.254.2", SipRegistrar.registrarUri(acc))
+        assertNull(SipRegistrar.proxyUri(acc))
+    }
+
+    @Test
+    fun cleanHostStripsUserinfoParamsQueryPathWhitespace() {
+        assertEquals("sip.example.com", SipRegistrar.cleanHost("user@sip.example.com"))
+        assertEquals("sip.example.com", SipRegistrar.cleanHost("sip:user@sip.example.com;transport=udp"))
+        assertEquals("sip.example.com", SipRegistrar.cleanHost("sip.example.com?x=1"))
+        assertEquals("sip.example.com", SipRegistrar.cleanHost("sip.example.com/path"))
+        assertEquals("sip.example.com", SipRegistrar.cleanHost(" sip .example. com "))
+        assertEquals("10.22.254.2", SipRegistrar.cleanHost("sip:10.22.254.2:5060;transport=udp"))
+    }
+
+    @Test
+    fun cleanHostKeepsIpv6LiteralIntact() {
+        // The old cleanHost destroyed "[64:ff9b::1]" to "[64".
+        assertEquals("[64:ff9b::1]", SipRegistrar.cleanHost("[64:ff9b::1]:5060"))
+        assertEquals("[64:ff9b::1]", SipRegistrar.cleanHost("sip:[64:ff9b::1]"))
+        assertEquals("[64:ff9b::1]", SipRegistrar.cleanHost("64:ff9b::1"))
+    }
+
+    @Test
+    fun proxyUriSanitisesAndNeverDuplicatesTransport() {
+        assertNull(SipRegistrar.proxyUri(account(server = "10.22.254.2", outboundProxy = "")))
+        assertNull(SipRegistrar.proxyUri(account(server = "10.22.254.2", outboundProxy = "  ")))
+        // Normal stored proxy: byte-identical to the old builder.
+        assertEquals(
+            "sip:proxy.example:5060;lr",
+            SipRegistrar.proxyUri(account(server = "10.22.254.2", outboundProxy = "proxy.example:5060"))
+        )
+        assertEquals(
+            "sip:proxy.example:5060;transport=tcp;lr",
+            SipRegistrar.proxyUri(account(
+                server = "10.22.254.2", outboundProxy = "proxy.example:5060", transport = "TCP"))
+        )
+        // Scheme/userinfo stripped; existing ;lr kept as written.
+        assertEquals(
+            "sip:proxy.example:5060;lr",
+            SipRegistrar.proxyUri(account(
+                server = "10.22.254.2", outboundProxy = "sip:user@proxy.example:5060;lr"))
+        )
+        // User already wrote ;transport= — never duplicated.
+        assertEquals(
+            "sip:proxy.example:5060;transport=tcp;lr",
+            SipRegistrar.proxyUri(account(
+                server = "10.22.254.2",
+                outboundProxy = "proxy.example:5060;transport=tcp",
+                transport = "TCP"))
+        )
     }
 }

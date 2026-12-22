@@ -15,12 +15,14 @@ class SipCallDelegate(
     private val log: (String, Boolean) -> Unit
 ) : Call(acct, callId) {
 
-    @Volatile
-    private var isDeleted = false
+    // FIX (1.1.23, DialDuo 5b41acd): atomic delete claim. The old
+    // @Volatile check-then-set let two threads both pass and both call
+    // the native delete.
+    private val deleteClaimed = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val effectiveCallId: Int
         get() {
-            if (isDeleted) return callId
+            if (deleteClaimed.get()) return callId
             return try {
                 val realId = id
                 if (realId >= 0) realId else callId
@@ -30,8 +32,7 @@ class SipCallDelegate(
         }
 
     override fun delete() {
-        if (isDeleted) return
-        isDeleted = true
+        if (!deleteClaimed.compareAndSet(false, true)) return
         try {
             super.delete()
         } catch (t: Throwable) {
@@ -246,6 +247,11 @@ class SipCallDelegate(
             pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED -> {
                 startAudioWatchdog()
                 startStatsPoll()
+                // FIX (1.1.23, DialDuo 64434ec final form): make sure
+                // the sound device is open and the bridge is built at
+                // CONFIRMED — reopening ONLY missing devices, never
+                // restarting a healthy stream.
+                SipEngine.reopenAndBridgeCallAudio(callIdEffective, "CONFIRMED")
                 val now = System.currentTimeMillis()
                 SipEngine.updateActiveCallSession {
                     it.copy(
@@ -302,12 +308,28 @@ class SipCallDelegate(
                 val ep = SipEngine.endpoint ?: return
                 val adm = ep.audDevManager() ?: return
 
+                // Echo cancellation FIRST, before any bridge (FIX
+                // 1.1.23). setEcOptions restarts the sound device and
+                // tears down startTransmit bridges, so it must never run
+                // after bridging (the old order restarted the device on
+                // every call). applyEchoCancellation only calls
+                // setEcOptions when the desired tail differs from the
+                // device's actual tail — in the default state (software
+                // EC off) it is a no-op and the device is not restarted
+                // at all.
+                SipEngine.applyEchoCancellation()
+
                 for (i in 0 until ci.media.size.toInt()) {
                     val mi = ci.media.get(i)
                     if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                         mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
 
+                        // FIX (1.1.23, DialDuo 9788df8): typecastFromMedia
+                        // can return null (SWIG platform type); a null
+                        // used to abort gains/recording/DTMF for this
+                        // media. Skip just this stream instead.
                         val callAudio = AudioMedia.typecastFromMedia(getMedia(mi.index))
+                            ?: continue
 
                         // Bidirectional audio bridge:
                         // 1. Microphone capture -> remote call
@@ -338,16 +360,6 @@ class SipCallDelegate(
                         log("Audio media connected bidirectional for call $callIdEffective", false)
                     }
                 }
-
-                // Echo cancellation: pjsua only honours EC when the sound
-                // device opens, and init-time medConfig was observed not to
-                // stick (DialDuo's logcat). Re-apply the user's AEC
-                // preference now that the device is open. applyEchoCancellation
-                // is a no-op when the desired tail is already applied, and
-                // SipEngine resets that state on disconnect, so this runs
-                // once per call. Without it the remote party hears their own
-                // voice repeated back (echo), worst on loudspeaker.
-                SipEngine.applyEchoCancellation()
 
                 // Media is ACTIVE again — flush any DTMF digits keyed
                 // while the path was down (e.g. during CALLING/EARLY).
@@ -405,5 +417,31 @@ class SipCallDelegate(
 
     override fun onCallTsxState(prm: OnCallTsxStateParam) {
         log("onCallTsxState: callId=$effectiveCallId", false)
+    }
+
+    /**
+     * Log-only SDP diagnostics (FIX 1.1.23, DialDuo 11d33c1 hidden
+     * bit): the c=/m= address lines of the local and remote SDP, so a
+     * future one-way-audio / NAT diagnosis has real data instead of
+     * guesses. Zero behaviour change.
+     */
+    override fun onCallSdpCreated(prm: OnCallSdpCreatedParam) {
+        try {
+            SipEngine.registerCurrentThreadEx()
+            val local = summarizeSdpAddressLines(prm.sdp?.wholeSdp)
+            val remote = summarizeSdpAddressLines(prm.remSdp?.wholeSdp)
+            log("onCallSdpCreated: callId=$effectiveCallId local=[$local] remote=[$remote]", false)
+        } catch (e: Throwable) {
+            log("onCallSdpCreated log failed: ${e.message}", true)
+        }
+    }
+
+    private fun summarizeSdpAddressLines(wholeSdp: String?): String {
+        if (wholeSdp.isNullOrBlank()) return "none"
+        return wholeSdp.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("c=") || it.startsWith("m=") }
+            .joinToString(" | ")
+            .ifBlank { "none" }
     }
 }

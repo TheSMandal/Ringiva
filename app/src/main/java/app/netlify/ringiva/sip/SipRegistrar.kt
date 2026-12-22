@@ -22,13 +22,79 @@ import app.netlify.ringiva.data.entity.SipAccountEntity
  */
 object SipRegistrar {
 
-    /** Strip a `sip:`/`sips:` scheme and any `:port` / path suffix. */
+    /**
+     * The bare registrar host from a stored field (FIX 1.1.23: DialDuo
+     * 5363a0d sanitisation rules). Strips a `sip:`/`sips:` scheme,
+     * userinfo (`user@`), `;params`, `?query`, `/path`, all whitespace
+     * and any `:port` suffix. Bracket-aware: an IPv6 literal keeps its
+     * brackets (`[64:ff9b::1]:5060` → `[64:ff9b::1]`; the old code
+     * destroyed it to `[64`), and a bare IPv6 literal is bracketed so
+     * URI building stays valid. The embedded port is still dropped —
+     * Ringiva's port truth is the UI-written `sipPort` (FIX 1.1.17),
+     * never a port smuggled inside the host field. Output for a normal
+     * stored row (plain host or IPv4) is byte-identical to before.
+     */
     fun cleanHost(raw: String): String {
         var h = raw.trim()
         if (h.startsWith("sip:", ignoreCase = true)) h = h.substring(4)
         if (h.startsWith("sips:", ignoreCase = true)) h = h.substring(5)
-        h = h.substringBefore(":").substringBefore("/").trim()
-        return h
+        // Userinfo: "user@host" → "host" (last '@' wins).
+        val at = h.lastIndexOf('@')
+        if (at >= 0) h = h.substring(at + 1)
+        // No whitespace anywhere inside a host.
+        h = h.filterNot { it.isWhitespace() }
+        if (h.startsWith("[")) {
+            // Bracketed IPv6 literal, maybe with :port / params after.
+            val close = h.indexOf(']')
+            if (close > 0) return h.substring(0, close + 1)
+            return h
+        }
+        // Strip params/query/path, then any :port suffix.
+        h = h.substringBefore(";").substringBefore("?").substringBefore("/")
+        val colons = h.count { it == ':' }
+        if (colons >= 2) {
+            // Bare IPv6 literal (host:port has exactly one colon).
+            return "[$h]"
+        }
+        return h.substringBefore(":")
+    }
+
+    /**
+     * Sanitised outbound-proxy host (FIX 1.1.23, DialDuo 5363a0d):
+     * strips scheme, userinfo and whitespace; keeps an embedded port
+     * and any `;lr` / `;transport=` params the user wrote.
+     */
+    fun sanitizeProxyHost(raw: String): String {
+        var p = raw.trim()
+        if (p.startsWith("sip:", ignoreCase = true)) p = p.substring(4)
+        if (p.startsWith("sips:", ignoreCase = true)) p = p.substring(5)
+        val at = p.lastIndexOf('@')
+        if (at >= 0) p = p.substring(at + 1)
+        return p.filterNot { it.isWhitespace() }
+    }
+
+    /**
+     * Full outbound-proxy URI for [account], or null when no proxy is
+     * configured. Never duplicates a `;transport=` the user already
+     * wrote (the old builder could emit it twice). Output for a normal
+     * stored proxy is byte-identical to before.
+     */
+    fun proxyUri(account: SipAccountEntity): String? {
+        val proxy = sanitizeProxyHost(account.outboundProxy)
+        if (proxy.isBlank()) return null
+        if (proxy.contains(";lr", ignoreCase = true)) return "sip:$proxy"
+        val suffix = when (account.transport.uppercase()) {
+            "TCP" -> ";transport=tcp"
+            "TLS" -> ";transport=tls"
+            else -> ""
+        }
+        val transportPart =
+            if (suffix.isNotEmpty() && !proxy.contains(";transport=", ignoreCase = true)) {
+                suffix
+            } else {
+                ""
+            }
+        return "sip:$proxy$transportPart;lr"
     }
 
     /**

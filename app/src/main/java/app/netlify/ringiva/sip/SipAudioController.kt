@@ -5,7 +5,9 @@ import org.pjsip.pjsua2.*
 
 object SipAudioController {
     private const val TAG = "SipAudioController"
-    const val MIC_GAIN_REAL = 1.2f
+    // TX (mic) bridge gain. DialDuo parity 1.15 (FIX 1.1.23; was 1.2,
+    // which stacked with the HAL AGC on the TX path).
+    const val MIC_GAIN_REAL = 1.15f
     const val MIC_GAIN_EMULATOR = 2.5f
     /**
      * Fixed default PJSIP RX bridge gain applied at call start. Set to 4.2f (maps to
@@ -42,10 +44,13 @@ object SipAudioController {
                             val mi = ci.media.get(i)
                             if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                                 mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
+                                // FIX (1.1.23, DialDuo 9788df8): typecastFromMedia
+                                // is a SWIG platform type and can return null;
+                                // a null here used to abort the whole block.
                                 val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
                                 // adjustRxLevel = remote -> us (listening volume);
                                 // adjustTxLevel = mic -> remote. Do not swap them.
-                                aud.adjustRxLevel(level)
+                                aud?.adjustRxLevel(level)
                             }
                         }
                         SipLogger.log(TAG, "Call volume (listening) set to factor $factor (bridge level $level)")
@@ -69,11 +74,12 @@ object SipAudioController {
                             val mi = ci.media.get(i)
                             if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                                 mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
+                                // Null-safe typecast (see setCallVolume).
                                 val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
                                 if (muted) {
-                                    aud.adjustTxLevel(0f)
+                                    aud?.adjustTxLevel(0f)
                                 } else {
-                                    aud.adjustTxLevel(MIC_GAIN_REAL)
+                                    aud?.adjustTxLevel(MIC_GAIN_REAL)
                                 }
                             }
                         }
@@ -96,18 +102,24 @@ object SipAudioController {
         if (digits.isBlank()) return
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
+            // FIX (1.1.23, DialDuo 64434ec): no endpoint, no DTMF; and
+            // the send runs under pjsipLock so it cannot race a media
+            // bridge rebuild (onCallMediaState / reconnect).
+            if (SipEngine.endpoint == null) return@runOnPjsipThread
             SipEngine.activeCall.value?.let { session ->
                 val callIdInt = session.callId.toIntOrNull() ?: return@let
                 SipEngine.callMap[callIdInt]?.let { call ->
-                    // Per-digit delivery with fallback + buffering: a digit
-                    // pressed before the media is ACTIVE used to be lost
-                    // (dialDtmf threw and the digit was dropped). Now a
-                    // failed digit is buffered and flushed once the audio
-                    // path is up (see flushPendingDtmf).
-                    for (digit in digits) {
-                        if (!trySendDtmf(call, digit)) {
-                            pendingDtmfChars.add(digit)
-                            SipLogger.log(TAG, "dialDtmf: buffering '$digit' (send failed, will retry)", false)
+                    synchronized(SipEngine.pjsipLock) {
+                        // Per-digit delivery with fallback + buffering: a digit
+                        // pressed before the media is ACTIVE used to be lost
+                        // (dialDtmf threw and the digit was dropped). Now a
+                        // failed digit is buffered and flushed once the audio
+                        // path is up (see flushPendingDtmf).
+                        for (digit in digits) {
+                            if (!trySendDtmf(call, digit)) {
+                                pendingDtmfChars.add(digit)
+                                SipLogger.log(TAG, "dialDtmf: buffering '$digit' (send failed, will retry)", false)
+                            }
                         }
                     }
                 }
@@ -185,18 +197,24 @@ object SipAudioController {
     fun flushPendingDtmf() {
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
+            // Endpoint guard + pjsipLock, same as dialDtmf (FIX 1.1.23).
+            // Callers inside pjsipLock post here asynchronously, and
+            // synchronized is re-entrant, so this cannot deadlock.
+            if (SipEngine.endpoint == null) return@runOnPjsipThread
             SipEngine.activeCall.value?.let { session ->
                 SipEngine.callMap[session.callId.toIntOrNull() ?: return@let]?.let { call ->
-                    if (!isCallMediaActive(call)) return@let
-                    if (pendingDtmfChars.isEmpty()) return@let
-                    // synchronizedList requires manual synchronisation
-                    // during iteration (fail-fast iterator).
-                    synchronized(pendingDtmfChars) {
-                        SipLogger.log(TAG, "flushPendingDtmf: sending buffered digits ${pendingDtmfChars.joinToString("")}", false)
-                        val iterator = pendingDtmfChars.iterator()
-                        while (iterator.hasNext()) {
-                            val d = iterator.next()
-                            if (trySendDtmf(call, d)) iterator.remove()
+                    synchronized(SipEngine.pjsipLock) {
+                        if (!isCallMediaActive(call)) return@let
+                        if (pendingDtmfChars.isEmpty()) return@let
+                        // synchronizedList requires manual synchronisation
+                        // during iteration (fail-fast iterator).
+                        synchronized(pendingDtmfChars) {
+                            SipLogger.log(TAG, "flushPendingDtmf: sending buffered digits ${pendingDtmfChars.joinToString("")}", false)
+                            val iterator = pendingDtmfChars.iterator()
+                            while (iterator.hasNext()) {
+                                val d = iterator.next()
+                                if (trySendDtmf(call, d)) iterator.remove()
+                            }
                         }
                     }
                 }
@@ -225,8 +243,9 @@ object SipAudioController {
                             // pjsua does not always re-fire onCallMediaState
                             // after the re-INVITE completes — re-establish
                             // the audio bridge so the call does not go
-                            // silent after un-hold (DialDuo parity).
-                            SipEngine.reconnectAudioPathForCall(callIdInt)
+                            // silent after un-hold (DialDuo parity; final
+                            // reopen form, FIX 1.1.23).
+                            SipEngine.reopenAndBridgeCallAudio(callIdInt, "unhold")
                         }
                         SipEngine.updateActiveCallSession { it.copy(isOnHold = hold) }
                         SipLogger.log(TAG, "Hold set to $hold for call $callIdInt")

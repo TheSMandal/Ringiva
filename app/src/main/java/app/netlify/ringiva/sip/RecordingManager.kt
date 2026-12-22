@@ -92,7 +92,10 @@ object RecordingManager {
                 val mi = ci.media.get(i)
                 if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                     mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
+                    // Null-safe typecast (FIX 1.1.23): skip this stream
+                    // instead of aborting the attach.
                     val callAudio = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
+                        ?: continue
                     val capture = endpoint.audDevManager()?.captureDevMedia ?: return
                     attachCallAudio(callAudio, capture)
                     return

@@ -34,21 +34,32 @@ class SipAccountDelegate(
                 return
             } ?: return
 
-            val statusCode = try { ai.regStatus?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
-            val statusText = ai.regStatusText ?: ""
+            val accountStatusCode = try { ai.regStatus?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
+            val callbackStatusCode = try { prm.code?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
+            val regLastErr = try { ai.regLastErr } catch (_: Throwable) { 0 }
+            val callbackStatus = try { prm.status } catch (_: Throwable) { 0 }
+            // FIX (1.1.23, DialDuo 10a8b87): AccountInfo can report a
+            // zero/empty registration state for a callback that itself
+            // carries the real SIP code (notably auth failures). Use
+            // the callback code as the fallback so the badge and the
+            // auth-failed no-retry rule see the truth instead of a
+            // misleading "Unregistered". regLastErr/prm.status are
+            // PJSIP error values, logged for diagnosis; when regLastErr
+            // is zero, prm.status is the fallback error value.
+            val statusCode = if (accountStatusCode != 0) accountStatusCode else callbackStatusCode
+            val effectiveLastErr = if (regLastErr != 0) regLastErr else callbackStatus
+            val statusText = ai.regStatusText?.takeIf { it.isNotBlank() }
+                ?: try { prm.reason ?: "" } catch (_: Throwable) { "" }
             val isActive = ai.regIsActive
 
-            log("onRegState: Account $accountId code=$statusCode reason=$statusText active=$isActive", false)
+            log(
+                "onRegState: Account $accountId code=$statusCode accountCode=$accountStatusCode " +
+                    "callbackCode=$callbackStatusCode lastErr=$effectiveLastErr reason=$statusText active=$isActive",
+                false
+            )
 
-            val statusStr = when {
-                isActive || statusCode in 200..299 -> "Registered"
-                statusCode in 100..199 -> "Registering"
-                statusCode == 401 || statusCode == 403 -> "Authentication Failed"
-                statusCode == 408 -> "Request Timeout"
-                statusCode in 500..599 -> "Server Error ($statusCode)"
-                statusCode >= 300 -> "Registration Failed ($statusCode)"
-                else -> "Unregistered"
-            }
+            val statusStr = app.netlify.ringiva.service.RegistrationHealthPolicy
+                .statusForRegistration(isActive, statusCode)
 
             SipEngine.setAccountStatus(accountId, statusStr)
 
@@ -79,7 +90,23 @@ class SipAccountDelegate(
 
     override fun onIncomingCall(prm: OnIncomingCallParam) {
         SipEngine.registerCurrentThreadEx()
-        val callId = prm.callId
+        // FIX (1.1.23, DialDuo 9788df8/f69d4fc guards): prm wraps
+        // native memory; a failed callId read must not crash the PJSIP
+        // callback thread. Likewise, do not construct a delegate if
+        // the endpoint/audio manager are not ready. These guards wrap
+        // the existing CNAP/DND/block path without restructuring it;
+        // in particular there is no audioReady-style condition that
+        // could discard a legitimate cold-start incoming call.
+        val callId = try {
+            prm.callId
+        } catch (e: Throwable) {
+            log("onIncomingCall: could not read callId: ${e.message}", true)
+            return
+        }
+        if (!SipEngine.isReadyForIncomingCall()) {
+            log("onIncomingCall: engine not ready for callId=$callId account $accountId", true)
+            return
+        }
         log("onIncomingCall received from PJSIP: callId=$callId for account $accountId", false)
 
         // CNAP: read the network-provided caller name from the INVITE
@@ -96,6 +123,7 @@ class SipAccountDelegate(
             null
         }
 
+        var createdCall: SipCallDelegate? = null
         try {
             val call = SipCallDelegate(
                 acct = this,
@@ -104,12 +132,22 @@ class SipAccountDelegate(
                 audioManager = SipEngine.audioManager,
                 log = log
             )
+            createdCall = call
             callMap[callId] = call
 
             SipEngine.runOnPjsipThread {
                 SipEngine.registerCurrentThreadEx()
                 synchronized(SipEngine.pjsipLock) {
+                    var sessionEstablished = false
                     try {
+                        // Identity re-check: if this callId was replaced
+                        // or removed before the posted block ran, this
+                        // delegate no longer owns the call and must not
+                        // answer/ring a different call.
+                        if (callMap[callId] !== call) {
+                            log("onIncomingCall: stale delegate for callId=$callId; ignoring", true)
+                            return@runOnPjsipThread
+                        }
                         val ci = call.info
                         val remoteUri = ci.remoteUri ?: ""
                         val remoteContact = ci.remoteContact ?: ""
@@ -191,6 +229,7 @@ class SipAccountDelegate(
                         if (!dndSilenced) {
                             SipEngine.acquireIncomingWakeLock()
                         }
+                        sessionEstablished = true
                         Handler(Looper.getMainLooper()).post {
                             SipEngine.setIncomingCallSession(session)
                             // Alert background service and Telecom.
@@ -217,11 +256,22 @@ class SipAccountDelegate(
                         }
                     } catch (e: Throwable) {
                         log("Error handling incoming call: ${e.message}", true)
+                        // Remove only our own mapping, and only when no
+                        // ringing session was established. If a session
+                        // exists, the delegate must stay reachable for
+                        // answer/reject/disconnect.
+                        if (!sessionEstablished && callMap[callId] === call) {
+                            callMap.remove(callId)
+                        }
                     }
                 }
             }
         } catch (e: Throwable) {
             log("onIncomingCall exception: ${e.message}", true)
+            val call = createdCall
+            if (call != null && callMap[callId] === call) {
+                callMap.remove(callId)
+            }
         }
     }
 

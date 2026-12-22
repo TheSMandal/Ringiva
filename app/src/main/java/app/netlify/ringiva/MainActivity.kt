@@ -106,6 +106,28 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Drops the incoming-call window flags once no call is on screen. */
+    /**
+     * FIX (1.1.23, DialDuo 0eae460): pressing a volume key while an
+     * incoming call rings silences the ringtone/vibration (standard
+     * phone behaviour) and is consumed — the call itself keeps
+     * ringing visually and stays answerable; it is never rejected.
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+            val incoming = SipEngine.incomingCall.value
+            if (app.netlify.ringiva.sip.CallVolumePolicy.shouldSilenceRingerOnVolumeKey(
+                    keyCode = event.keyCode,
+                    state = incoming?.state,
+                    isIncoming = incoming?.isIncoming == true
+                )
+            ) {
+                app.netlify.ringiva.service.VoipCallService.silenceRinger()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun clearIncomingCallWindowFlags() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(false)
@@ -175,6 +197,27 @@ class MainActivity : ComponentActivity() {
             val activeCall by viewModel.activeCall.collectAsState()
             val incomingCall by viewModel.incomingCall.collectAsState()
             val activeAccount by viewModel.activeAccount.collectAsState()
+            val currentAudioRoute by viewModel.currentAudioRoute.collectAsState()
+
+            // FIX (1.1.23, DialDuo 9a6e550): the hardware volume rocker
+            // follows call state — ring stream while an incoming call
+            // rings, voice-call stream in a call, music otherwise.
+            // Ringiva never set volumeControlStream before.
+            LaunchedEffect(activeCall, incomingCall, currentAudioRoute) {
+                val session = incomingCall ?: activeCall
+                val audioManager = getSystemService(android.content.Context.AUDIO_SERVICE)
+                    as? android.media.AudioManager
+                @Suppress("DEPRECATION")
+                val scoOn = try { audioManager?.isBluetoothScoOn == true } catch (_: Throwable) { false }
+                volumeControlStream = app.netlify.ringiva.sip.CallVolumePolicy
+                    .resolveVolumeControlStream(
+                        state = session?.state,
+                        isIncoming = session?.isIncoming == true,
+                        route = currentAudioRoute,
+                        isBluetoothScoOn = scoOn,
+                        sdkInt = Build.VERSION.SDK_INT
+                    )
+            }
 
             // In-app updater (1.1.18): check GitHub once per launch,
             // in the background; silent when offline / up to date.

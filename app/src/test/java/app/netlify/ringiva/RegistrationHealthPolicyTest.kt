@@ -158,4 +158,76 @@ class RegistrationHealthPolicyTest {
         // the server can drop the registration before we repair it.
         assertEquals(180_000L, RegistrationHealthPolicy.STALE_AFTER_MS)
     }
+
+    // ---- FIX 1.1.23: auth-failed honesty ----
+
+    @Test
+    fun testAuthenticationFailedNeverAutoRetries() {
+        assertFalse(
+            RegistrationHealthPolicy.shouldReRegisterOnForeground(
+                now - 3_600_000L, "Authentication Failed", now
+            )
+        )
+        assertFalse(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now - 3_600_000L, "Authentication Failed", now, isLiveInEngine = true
+            )
+        )
+        assertFalse(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                null, "Authentication Failed", now, isLiveInEngine = false
+            )
+        )
+    }
+
+    @Test
+    fun testNeedsNetworkRecoveryMatrix() {
+        assertTrue(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now, "Registered", now, isLiveInEngine = false
+            )
+        )
+        assertFalse(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now - 30_000L, "Registered", now, isLiveInEngine = true
+            )
+        )
+        assertTrue(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now - 600_000L, "Registered", now, isLiveInEngine = true
+            )
+        )
+        assertFalse(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now - 10_000L, "Registering", now, isLiveInEngine = true
+            )
+        )
+        assertTrue(
+            RegistrationHealthPolicy.needsNetworkRecovery(
+                now - 600_000L, "Request Timeout", now, isLiveInEngine = true
+            )
+        )
+    }
+
+    @Test
+    fun testStatusForRegistration() {
+        assertEquals("Registered", RegistrationHealthPolicy.statusForRegistration(true, 0))
+        assertEquals("Registered", RegistrationHealthPolicy.statusForRegistration(false, 200))
+        assertEquals("Registering", RegistrationHealthPolicy.statusForRegistration(false, 100))
+        assertEquals(
+            "Authentication Failed",
+            RegistrationHealthPolicy.statusForRegistration(false, 401)
+        )
+        assertEquals(
+            "Authentication Failed",
+            RegistrationHealthPolicy.statusForRegistration(false, 403)
+        )
+        assertEquals("Request Timeout", RegistrationHealthPolicy.statusForRegistration(false, 408))
+        assertEquals("Server Error (503)", RegistrationHealthPolicy.statusForRegistration(false, 503))
+        assertEquals(
+            "Registration Failed (404)",
+            RegistrationHealthPolicy.statusForRegistration(false, 404)
+        )
+        assertEquals("Unregistered", RegistrationHealthPolicy.statusForRegistration(false, 0))
+    }
 }

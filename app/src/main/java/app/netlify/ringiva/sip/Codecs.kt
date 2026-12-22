@@ -104,11 +104,47 @@ object CodecRegistry {
 
     /**
      * Metadata for an engine-reported codec id, or null when this build has
-     * no metadata for it (the codec is then left at the engine default
-     * priority with no toggle, and the miss is logged by the caller).
+     * no metadata for it (the codec then gets no Settings toggle, and
+     * SipEngine assigns it an explicit priority — telephone-event enabled
+     * for DTMF, everything else without metadata disabled).
      */
     fun metadataForEngineCodec(engineCodecId: String): SipCodec? {
         val base = engineCodecBaseId(engineCodecId)
         return getDefaultCodecs().firstOrNull { it.id == base }
+    }
+
+    /**
+     * Explicit engine priority for EVERY codec PJSIP reports (FIX 1.1.23).
+     * Before this, codecs without registry metadata (Speex, G7221,
+     * telephone-event, L16) were left at the PJSIP engine-default
+     * priority — potentially above the 94–100 range assigned to known
+     * codecs, so the SDP offer order was not what the code intended.
+     *
+     * DialDuo's scheme, adapted: G.722 > PCMA > PCMU > iLBC > GSM,
+     * telephone-event enabled for DTMF. Speex/G7221/L16 explicitly
+     * disabled (0). Opus and AMR are not compiled into libpjsua2.so
+     * (verified from the .so: no opus/amr codec factory symbols), so
+     * they never appear in codecEnum; they fall into the disabled
+     * bucket so a future .so cannot silently offer them. G.729 is
+     * likewise not compiled in; it keeps DialDuo's 180 slot if a
+     * future .so adds it. Anything unlisted is disabled (0) — never
+     * left at engine default.
+     *
+     * The user's codec toggles still win: a user-disabled codec gets 0.
+     * The Settings codec list itself is unchanged (registry order and
+     * metadata drive what is shown).
+     */
+    fun enginePriority(baseId: String, userDisabled: Boolean): Short {
+        if (userDisabled) return 0
+        return when (baseId) {
+            "g722" -> 230
+            "pcma" -> 210
+            "pcmu" -> 200
+            "g729" -> 180
+            "ilbc" -> 135
+            "gsm" -> 125
+            "telephone-event" -> 100
+            else -> 0 // speex, g7221, l16, opus, amr, anything unknown
+        }
     }
 }

@@ -9,22 +9,33 @@ import java.util.concurrent.ConcurrentLinkedDeque
 object SipLogger {
     private const val MAX_LOGS = 500
     private val logBuffer = ConcurrentLinkedDeque<String>()
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    // FIX (1.1.23, DialDuo 9788df8): SimpleDateFormat is not thread-safe
+    // and log() is called from the PJSIP thread, main thread and IO
+    // coroutines concurrently — one formatter per thread.
+    private val timeFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
 
     fun log(tag: String, message: String, isError: Boolean = false) {
-        val timestamp = timeFormat.format(Date())
-        val level = if (isError) "E" else "D"
-        val entry = "$timestamp [$level/$tag] $message"
+        // Logging must never throw into a PJSIP callback or call path.
+        try {
+            val timestamp = timeFormat.get()!!.format(Date())
+            val level = if (isError) "E" else "D"
+            val entry = "$timestamp [$level/$tag] $message"
 
-        if (isError) {
-            Log.e(tag, message)
-        } else {
-            Log.d(tag, message)
-        }
+            if (isError) {
+                Log.e(tag, message)
+            } else {
+                Log.d(tag, message)
+            }
 
-        logBuffer.addLast(entry)
-        while (logBuffer.size > MAX_LOGS) {
-            logBuffer.pollFirst()
+            logBuffer.addLast(entry)
+            while (logBuffer.size > MAX_LOGS) {
+                logBuffer.pollFirst()
+            }
+        } catch (_: Throwable) {
+            // Never let diagnostics break calling.
         }
     }
 
