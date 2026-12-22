@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-   Audit M10: same exclusion as backup_rules.xml, for both cloud backup
-   and device-to-device transfer. AndroidKeyStore keys do not transfer
-   to a new device, so a restored/transferred Room database would hold
-   SIP passwords that can never be decrypted again. The database (and
-   its -shm/-wal/-journal sidecars) is therefore excluded from both;
-   everything else is still backed up / transferred as before.
+   Audit M10 + M-27 (v1.1.25): same clean-start policy as
+   backup_rules.xml, for both cloud backup and device-to-device
+   transfer. AndroidKeyStore keys do not transfer to a new device,
+   so the database (undecryptable passwords) is excluded; prefs,
+   internal files and external app files are excluded with it so a
+   new phone never restores settings/recordings whose accounts and
+   history did not come across. Clean start, like a fresh install.
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
 -->
 <data-extraction-rules>
@@ -14,11 +15,17 @@
         <exclude domain="database" path="ringiva_database.db-shm"/>
         <exclude domain="database" path="ringiva_database.db-wal"/>
         <exclude domain="database" path="ringiva_database.db-journal"/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="external" path="."/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="database" path="ringiva_database.db"/>
         <exclude domain="database" path="ringiva_database.db-shm"/>
         <exclude domain="database" path="ringiva_database.db-wal"/>
         <exclude domain="database" path="ringiva_database.db-journal"/>
+        <exclude domain="sharedpref" path="."/>
+        <exclude domain="file" path="."/>
+        <exclude domain="external" path="."/>
     </device-transfer>
 </data-extraction-rules>

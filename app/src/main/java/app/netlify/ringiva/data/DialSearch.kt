@@ -154,106 +154,292 @@ object DialSearch {
      * Live matches for [query] (the dial field text): saved contacts
      * first (DB order), then call history most-recent first (the flow
      * arrives timestamp DESC), each number once — a history row whose
-     * number is already shown as a contact is dropped. A contact that
-     * matches on either of its numbers is shown once, on the first
-     * matching number.
+     * number is already shown as a contact is dropped, unless it
+     * carries a different real name (shared number, audit m-12). A
+     * contact that matches on either of its numbers is shown once,
+     * on the first matching number.
+     *
+     * One-shot convenience: builds a throwaway [Index]. The dialpad
+     * path must reuse a cached Index (see RingivaViewModel) so a
+     * keystroke never re-derives digits/T9/formatting for the whole
+     * contacts + history lists (audit m-12).
      */
     fun findMatches(
         query: String,
         contacts: List<ContactEntity>,
         history: List<CallRecordEntity>,
         limit: Int = MAX_RESULTS
-    ): List<Result> {
-        val queryDigits = digitsOf(query)
-        if (queryDigits.isEmpty()) return emptyList()
-        val results = mutableListOf<Result>()
-        val shownDigitKeys = mutableSetOf<String>()
+    ): List<Result> = Index(contacts, history).findMatches(query, limit)
 
-        fun digitKey(digits: String): String =
-            if (digits.length >= 10) digits.takeLast(10) else digits
+    /**
+     * Precomputed live-search index over one contacts + history
+     * snapshot. Rebuild only when the lists themselves change.
+     *
+     * Query semantics:
+     *  - digits only: digit-substring + T9 name matching, as before;
+     *  - query containing '*' or '#': symbol-sequence matching only —
+     *    "*123" searches numbers containing "*123", never plain
+     *    "123" (the old code stripped the symbols and matched the
+     *    digits anywhere). No T9 for symbol queries.
+     */
+    class Index(
+        contacts: List<ContactEntity>,
+        history: List<CallRecordEntity>
+    ) {
+        private data class ContactEntry(
+            val contact: ContactEntity,
+            val numbers: List<NumberEntry>,
+            val isRealName: Boolean,
+            val t9Digits: String,
+            val t9Indexes: List<Int>
+        )
 
-        // --- Saved contacts first ---
-        for (contact in contacts) {
-            if (results.size >= limit) break
+        private data class NumberEntry(
+            val number: String,
+            val digits: String,
+            val symbols: String,
+            val formatted: String
+        )
+
+        private data class HistoryEntry(
+            val record: CallRecordEntity,
+            val dialNumber: String,
+            val digits: String,
+            val symbols: String,
+            val display: SipUriUtils.HistoryDisplay,
+            val isRealName: Boolean,
+            val t9Digits: String,
+            val t9Indexes: List<Int>
+        )
+
+        private val contactEntries: List<ContactEntry> = contacts.map { contact ->
             val numbers = listOfNotNull(
                 contact.primaryNumber.takeIf { it.isNotBlank() },
                 contact.secondaryNumber?.takeIf { it.isNotBlank() }
-            )
-            for (number in numbers) {
-                val digits = digitsOf(number)
-                if (digits.isEmpty()) continue
-                val digitRange = findDigitRange(digits, queryDigits)
-                val formatted = SipUriUtils.formatDisplayNumber(number)
-                val isRealName = contact.name.isNotBlank() &&
-                    !SipUriUtils.looksLikeSipUri(contact.name) &&
-                    !SipUriUtils.samePhoneNumber(contact.name, formatted)
-                val nameHighlight = if (isRealName) t9NameHighlight(contact.name, queryDigits) else emptyList()
-                if (digitRange == null && nameHighlight.isEmpty()) continue
-                val key = digitKey(digits)
-                if (key in shownDigitKeys) continue
-                shownDigitKeys.add(key)
-                val displayName = if (isRealName) contact.name.trim() else formatted
-                val displayNumber = if (isRealName) formatted else ""
-                val numberHighlight = if (isRealName && digitRange != null) {
-                    mapDigitRangeToDisplay(formatted, digitRange)
-                } else emptyList()
-                val nameDigitHighlight = if (!isRealName && digitRange != null) {
-                    mapDigitRangeToDisplay(displayName, digitRange)
-                } else emptyList()
-                results.add(
-                    Result(
-                        displayName = displayName,
-                        nameHighlight = nameHighlight + nameDigitHighlight,
-                        displayNumber = displayNumber,
-                        numberHighlight = numberHighlight,
-                        dialNumber = number,
-                        callName = if (isRealName) contact.name.trim() else "",
-                        isContact = true,
-                        timestamp = 0L,
-                        callType = null,
-                        stateLine = null
-                    )
+            ).map { number ->
+                NumberEntry(
+                    number = number,
+                    digits = digitsOf(number),
+                    symbols = symbolsOf(number),
+                    formatted = SipUriUtils.formatDisplayNumber(number)
                 )
-                break // one row per contact: the first matching number
             }
+            val firstFormatted = numbers.firstOrNull()?.formatted ?: ""
+            val isRealName = contact.name.isNotBlank() &&
+                !SipUriUtils.looksLikeSipUri(contact.name) &&
+                !SipUriUtils.samePhoneNumber(contact.name, firstFormatted)
+            val (t9Digits, t9Indexes) =
+                if (isRealName) t9DigitsOfName(contact.name) else "" to emptyList()
+            ContactEntry(contact, numbers, isRealName, t9Digits, t9Indexes)
         }
 
-        // --- Call history, most recent first (flow order is DESC) ---
-        for (record in history) {
-            if (results.size >= limit) break
+        private val historyEntries: List<HistoryEntry> = history.map { record ->
             val rawNumber = record.callerNumber.ifBlank { record.sipUri }
             val user = SipUriUtils.extractUserOrNumber(rawNumber)
-            val digits = digitsOf(user)
-            if (digits.isEmpty()) continue
-            val key = digitKey(digits)
-            if (key in shownDigitKeys) continue
-            val digitRange = findDigitRange(digits, queryDigits)
-            val display = SipUriUtils.historyDisplay(record.callerName, record.callerNumber, record.sipUri)
+            // Dial the user/number part, never a raw SIP URI
+            // (audit m-12: history used to dial callerNumber/sipUri
+            // verbatim, URI and all).
+            val dialNumber = if (rawNumber.contains("@") ||
+                rawNumber.startsWith("sip:", ignoreCase = true) ||
+                rawNumber.startsWith("sips:", ignoreCase = true)
+            ) {
+                user
+            } else {
+                rawNumber
+            }
+            val display = SipUriUtils.historyDisplay(
+                record.callerName, record.callerNumber, record.sipUri
+            )
             val isRealName = display.number.isNotBlank()
-            val nameHighlight = if (isRealName) t9NameHighlight(display.name, queryDigits) else emptyList()
-            if (digitRange == null && nameHighlight.isEmpty()) continue
-            shownDigitKeys.add(key)
-            val nameDigitHighlight = if (!isRealName && digitRange != null) {
-                mapDigitRangeToDisplay(display.name, digitRange)
-            } else emptyList()
-            val numberHighlight = if (isRealName && digitRange != null) {
-                mapDigitRangeToDisplay(display.number, digitRange)
-            } else emptyList()
-            results.add(
-                Result(
-                    displayName = display.name,
-                    nameHighlight = nameHighlight + nameDigitHighlight,
-                    displayNumber = display.number,
-                    numberHighlight = numberHighlight,
-                    dialNumber = rawNumber,
-                    callName = if (isRealName) display.name else "",
-                    isContact = false,
-                    timestamp = record.timestamp,
-                    callType = record.callType,
-                    stateLine = if (!isRealName) TelecomCircle.stateLineForNumber(rawNumber) else null
-                )
+            val (t9Digits, t9Indexes) =
+                if (isRealName) t9DigitsOfName(display.name) else "" to emptyList()
+            HistoryEntry(
+                record = record,
+                dialNumber = dialNumber,
+                digits = digitsOf(user),
+                symbols = symbolsOf(user),
+                display = display,
+                isRealName = isRealName,
+                t9Digits = t9Digits,
+                t9Indexes = t9Indexes
             )
         }
-        return results
+
+        fun findMatches(query: String, limit: Int = MAX_RESULTS): List<Result> {
+            val symbolQuery = query.filter { it.isDigit() || it == '*' || it == '#' }
+            if (symbolQuery.isEmpty()) return emptyList()
+            val hasSymbols = symbolQuery.any { it == '*' || it == '#' }
+            val queryDigits = digitsOf(query)
+            if (!hasSymbols && queryDigits.isEmpty()) return emptyList()
+
+            val results = mutableListOf<Result>()
+            // canonical key -> shown real name ("" when unsaved)
+            val shown = mutableMapOf<String, String>()
+
+            fun digitKey(digits: String): String =
+                if (digits.length >= 10) digits.takeLast(10) else digits
+
+            fun t9Highlight(
+                t9Digits: String,
+                t9Indexes: List<Int>
+            ): List<IntRange> {
+                if (hasSymbols || queryDigits.isEmpty() ||
+                    queryDigits.any { it !in '2'..'9' }
+                ) {
+                    return emptyList()
+                }
+                val start = t9Digits.indexOf(queryDigits)
+                if (start < 0) return emptyList()
+                return groupContiguous(
+                    t9Indexes.subList(start, start + queryDigits.length)
+                )
+            }
+
+            // --- Saved contacts first ---
+            for (entry in contactEntries) {
+                if (results.size >= limit) break
+                val contact = entry.contact
+                for (number in entry.numbers) {
+                    if (number.digits.isEmpty() && number.symbols.isEmpty()) continue
+                    val digitRange = if (hasSymbols) {
+                        findDigitRange(number.symbols, symbolQuery)
+                    } else {
+                        findDigitRange(number.digits, queryDigits)
+                    }
+                    val nameHighlight = if (entry.isRealName) {
+                        t9Highlight(entry.t9Digits, entry.t9Indexes)
+                    } else {
+                        emptyList()
+                    }
+                    if (digitRange == null && nameHighlight.isEmpty()) continue
+                    val key = digitKey(number.digits)
+                    if (key in shown) continue
+                    val displayName =
+                        if (entry.isRealName) contact.name.trim() else number.formatted
+                    shown[key] = if (entry.isRealName) displayName else ""
+                    val displayNumber =
+                        if (entry.isRealName) number.formatted else ""
+                    val numberHighlight = if (entry.isRealName && digitRange != null) {
+                        mapRangeToDisplay(number.formatted, digitRange, hasSymbols)
+                    } else {
+                        emptyList()
+                    }
+                    val nameDigitHighlight = if (!entry.isRealName && digitRange != null) {
+                        mapRangeToDisplay(displayName, digitRange, hasSymbols)
+                    } else {
+                        emptyList()
+                    }
+                    results.add(
+                        Result(
+                            displayName = displayName,
+                            nameHighlight = nameHighlight + nameDigitHighlight,
+                            displayNumber = displayNumber,
+                            numberHighlight = numberHighlight,
+                            dialNumber = number.number,
+                            callName = if (entry.isRealName) contact.name.trim() else "",
+                            isContact = true,
+                            timestamp = 0L,
+                            callType = null,
+                            stateLine = null
+                        )
+                    )
+                    break // one row per contact: first matching number
+                }
+            }
+
+            // --- Call history, most recent first ---
+            for (entry in historyEntries) {
+                if (results.size >= limit) break
+                if (entry.digits.isEmpty() && entry.symbols.isEmpty()) continue
+                val key = digitKey(entry.digits)
+                val shownName = shown[key]
+                if (shownName != null) {
+                    // Same canonical number already shown: drop the
+                    // history row unless it carries a DIFFERENT real
+                    // name (two people sharing a number, or a
+                    // different-country same-suffix caller).
+                    val historyName =
+                        if (entry.isRealName) entry.display.name else ""
+                    if (historyName.isBlank() || historyName == shownName) {
+                        continue
+                    }
+                }
+                val digitRange = if (hasSymbols) {
+                    findDigitRange(entry.symbols, symbolQuery)
+                } else {
+                    findDigitRange(entry.digits, queryDigits)
+                }
+                val nameHighlight = if (entry.isRealName) {
+                    t9Highlight(entry.t9Digits, entry.t9Indexes)
+                } else {
+                    emptyList()
+                }
+                if (digitRange == null && nameHighlight.isEmpty()) continue
+                shown[key] = if (entry.isRealName) entry.display.name else ""
+                val nameDigitHighlight = if (!entry.isRealName && digitRange != null) {
+                    mapRangeToDisplay(entry.display.name, digitRange, hasSymbols)
+                } else {
+                    emptyList()
+                }
+                val numberHighlight = if (entry.isRealName && digitRange != null) {
+                    mapRangeToDisplay(entry.display.number, digitRange, hasSymbols)
+                } else {
+                    emptyList()
+                }
+                results.add(
+                    Result(
+                        displayName = entry.display.name,
+                        nameHighlight = nameHighlight + nameDigitHighlight,
+                        displayNumber = entry.display.number,
+                        numberHighlight = numberHighlight,
+                        dialNumber = entry.dialNumber,
+                        callName = if (entry.isRealName) entry.display.name else "",
+                        isContact = false,
+                        timestamp = entry.record.timestamp,
+                        callType = entry.record.callType,
+                        stateLine = if (!entry.isRealName) {
+                            TelecomCircle.stateLineForNumber(entry.dialNumber)
+                        } else {
+                            null
+                        }
+                    )
+                )
+            }
+            return results
+        }
     }
+
+    /** Highlight mapping for digit ranges, or symbol ranges when
+     *  the query carried '*'/'#' (range indexes then count symbols,
+     *  not just digits). */
+    fun mapRangeToDisplay(
+        display: String,
+        range: IntRange,
+        symbolRange: Boolean
+    ): List<IntRange> {
+        if (!symbolRange) return mapDigitRangeToDisplay(display, range)
+        val ranges = mutableListOf<IntRange>()
+        var symbolIndex = 0
+        var runStart: Int? = null
+        var runLast = -1
+        for (i in display.indices) {
+            val ch = display[i]
+            val isSymbol = ch.isDigit() || ch == '*' || ch == '#'
+            val isMatch = isSymbol && symbolIndex in range
+            if (isSymbol) symbolIndex++
+            if (isMatch) {
+                if (runStart == null) runStart = i
+                runLast = i
+            } else if (runStart != null) {
+                ranges.add(runStart..runLast)
+                runStart = null
+            }
+        }
+        if (runStart != null) ranges.add(runStart..runLast)
+        return ranges
+    }
+
+    /** Digits plus '*'/'#' — the diallable symbol sequence. */
+    fun symbolsOf(s: String): String =
+        s.filter { it.isDigit() || it == '*' || it == '#' }
 }

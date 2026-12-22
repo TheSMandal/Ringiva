@@ -63,6 +63,8 @@ import app.netlify.ringiva.ui.theme.RingivaTheme
 import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
 import app.netlify.ringiva.update.UpdateDownloadState
 import app.netlify.ringiva.update.UpdateInstaller
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -83,6 +85,12 @@ class MainActivity : ComponentActivity() {
     // ACTION_VIEW). Held as state so onNewIntent (singleTask) can prefill
     // the keypad without changing the screen or adding any UI.
     private var pendingSipTarget by mutableStateOf<String?>(null)
+
+    // FIX (1.1.25, audit M-34): the one-time initial permission
+    // request, deferred while a call is ringing/active so a system
+    // permission dialog can never cover an incoming call. Fired from
+    // setContent once no call is on screen.
+    private var initialPermissionRequestPending by mutableStateOf(false)
 
     /**
      * Incoming-call launch: wake the screen and show over the lock
@@ -167,6 +175,31 @@ class MainActivity : ComponentActivity() {
         return target.ifBlank { null }
     }
 
+    // FIX (1.1.25, audit M-34): registered once as a property (the
+    // old code registered and launched on every onCreate, including
+    // rotation, and could launch over a ringing incoming call).
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permsResult ->
+        if (permsResult[android.Manifest.permission.READ_CONTACTS] == true) {
+            viewModel.syncDeviceContacts()
+        }
+    }
+
+    /** Launches the one-time initial request for whatever is still
+     *  missing, and remembers that it was asked — denied permissions
+     *  are re-asked at point of use (RingivaPermissionHelper), never
+     *  by relaunching this bundle on every start/rotation. */
+    private fun launchInitialPermissionRequest() {
+        val entryPrefs = getSharedPreferences("ringiva_entry", MODE_PRIVATE)
+        entryPrefs.edit().putBoolean("initial_permissions_requested", true).apply()
+        initialPermissionRequestPending = false
+        val missing = RingivaPermissionHelper.missingInitialPermissions(this)
+        if (missing.isNotEmpty()) {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -175,22 +208,28 @@ class MainActivity : ComponentActivity() {
         // M8: a sip: link that launched the app prefills the keypad.
         pendingSipTarget = extractSipTarget(intent)
 
-        val permissionLauncher = registerForActivityResult(
-            ActivityResultContracts.RequestMultiplePermissions()
-        ) { permsResult ->
-            if (permsResult[android.Manifest.permission.READ_CONTACTS] == true) {
-                viewModel.syncDeviceContacts()
-            }
+        // FIX (1.1.25, audit M-34): ask once, never during a call.
+        // READ_PHONE_NUMBERS is in the bundle now so the Telecom
+        // phone account can register from the start instead of
+        // failing silently until the Reliable Center is found.
+        val alreadyRequested = getSharedPreferences("ringiva_entry", MODE_PRIVATE)
+            .getBoolean("initial_permissions_requested", false)
+        val callInProgress = SipEngine.incomingCall.value != null ||
+            SipEngine.activeCall.value != null
+        if (RingivaPermissionHelper.shouldRequestInitial(
+                missingCount = RingivaPermissionHelper
+                    .missingInitialPermissions(this).size,
+                alreadyRequested = alreadyRequested,
+                callInProgress = callInProgress
+            )
+        ) {
+            launchInitialPermissionRequest()
+        } else if (!alreadyRequested &&
+            RingivaPermissionHelper.missingInitialPermissions(this).isNotEmpty()
+        ) {
+            // A call is on screen: ask as soon as it ends.
+            initialPermissionRequestPending = true
         }
-
-        val perms = mutableListOf(
-            android.Manifest.permission.RECORD_AUDIO,
-            android.Manifest.permission.READ_CONTACTS
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-        }
-        permissionLauncher.launch(perms.toTypedArray())
 
         setContent {
             val themeConfig by viewModel.themeConfig.collectAsState()
@@ -222,6 +261,16 @@ class MainActivity : ComponentActivity() {
             // In-app updater (1.1.18): check GitHub once per launch,
             // in the background; silent when offline / up to date.
             LaunchedEffect(Unit) { viewModel.checkForUpdate() }
+
+            // FIX (1.1.25, audit M-34): deferred one-time permission
+            // request — fires only once no call is ringing/active.
+            LaunchedEffect(incomingCall, activeCall, initialPermissionRequestPending) {
+                if (initialPermissionRequestPending &&
+                    incomingCall == null && activeCall == null
+                ) {
+                    launchInitialPermissionRequest()
+                }
+            }
 
             // Once no call is on screen, drop the lock-screen flags
             // set for the incoming-call launch, so a later normal
@@ -446,7 +495,11 @@ class MainActivity : ComponentActivity() {
                                     )
                                     is NavScreen.ReliableIncomingCenter -> ReliableIncomingCenterScreen(
                                         viewModel = viewModel,
-                                        onBack = { goBack() }
+                                        onBack = { goBack() },
+                                        onNavigateToAddAccount = {
+                                            accountToEdit = null
+                                            navigateTo(NavScreen.AddEditAccount)
+                                        }
                                     )
                                     // m2: these routes previously fell into
                                     // else -> KeypadScreen. They are the
@@ -456,7 +509,11 @@ class MainActivity : ComponentActivity() {
                                     // no new UI.
                                     is NavScreen.PermissionsCenter, is NavScreen.BatteryBackgroundCenter -> ReliableIncomingCenterScreen(
                                         viewModel = viewModel,
-                                        onBack = { goBack() }
+                                        onBack = { goBack() },
+                                        onNavigateToAddAccount = {
+                                            accountToEdit = null
+                                            navigateTo(NavScreen.AddEditAccount)
+                                        }
                                     )
                                     is NavScreen.CallRecordings -> RecordingsScreen(
                                         viewModel = viewModel,
@@ -510,8 +567,33 @@ class MainActivity : ComponentActivity() {
                     val updatePrompt by viewModel.updatePrompt.collectAsState()
                     val updateDownload by viewModel.updateDownload.collectAsState()
                     val updateContext = LocalContext.current
-                    LaunchedEffect(updateDownload) {
-                        val ready = updateDownload as? UpdateDownloadState.Ready ?: return@LaunchedEffect
+                    // FIX (1.1.25, audit R-11): the installer launches
+                    // only when the prompt is still showing (a Cancel
+                    // that raced the download can never open it), no
+                    // call is ringing/active, and the downloaded APK
+                    // verifies — package, exact promised version,
+                    // size and digest. A failed verification deletes
+                    // the file and dismisses honestly.
+                    LaunchedEffect(updateDownload, updatePrompt, incomingCall, activeCall) {
+                        val ready = updateDownload as? UpdateDownloadState.Ready
+                            ?: return@LaunchedEffect
+                        val prompt = updatePrompt ?: return@LaunchedEffect
+                        if (incomingCall != null || activeCall != null) {
+                            return@LaunchedEffect
+                        }
+                        val verified = withContext(Dispatchers.IO) {
+                            UpdateInstaller.verifyDownloadedApk(
+                                context = updateContext,
+                                apkFile = ready.file,
+                                expectedVersionName = prompt.versionName,
+                                expectedDigestSha256 = prompt.apkDigestSha256,
+                                expectedSizeBytes = prompt.apkSizeBytes
+                            )
+                        }
+                        if (!verified) {
+                            viewModel.dismissUpdatePrompt()
+                            return@LaunchedEffect
+                        }
                         try {
                             updateContext.startActivity(
                                 UpdateInstaller.installIntent(updateContext, ready.file)
@@ -521,7 +603,10 @@ class MainActivity : ComponentActivity() {
                             viewModel.dismissUpdatePrompt()
                         }
                     }
-                    if (updatePrompt != null) {
+                    // FIX (1.1.25, audit R-11): never overlay the
+                    // update popup on a ringing/active call; it shows
+                    // once the call ends.
+                    if (updatePrompt != null && incomingCall == null && activeCall == null) {
                         UpdateAvailableDialog(
                             prompt = updatePrompt!!,
                             downloadState = updateDownload,
@@ -531,14 +616,23 @@ class MainActivity : ComponentActivity() {
                                     // system screen so the user can allow
                                     // it, keep the popup open so Update
                                     // can be tapped again afterwards.
-                                    updateContext.startActivity(
-                                        UpdateInstaller.unknownSourcesSettingsIntent(updateContext)
-                                    )
+                                    try {
+                                        updateContext.startActivity(
+                                            UpdateInstaller.unknownSourcesSettingsIntent(updateContext)
+                                        )
+                                    } catch (_: Throwable) {
+                                    }
                                 } else {
                                     viewModel.startUpdateDownload()
                                 }
                             },
-                            onCancel = { viewModel.dismissUpdatePrompt() }
+                            onCancel = {
+                                // FIX (1.1.25, audit R-11): Cancel
+                                // really cancels the download (token +
+                                // disconnect), not just the popup.
+                                UpdateInstaller.cancelActiveDownload()
+                                viewModel.dismissUpdatePrompt()
+                            }
                         )
                     }
                 }
@@ -568,6 +662,80 @@ class MainActivity : ComponentActivity() {
             SipEngine.refreshRegistrationOnForeground()
         } catch (_: Throwable) {}
     }
+}
+
+/**
+ * Permission timing helpers (v1.1.25, audit M-34).
+ *
+ * The initial bundle is asked ONCE (MainActivity remembers it) and
+ * never while a call is ringing/active. After that, each permission
+ * is re-asked at its point of use through these checks — e.g. the
+ * call screen asks for RECORD_AUDIO before answering/dialling when
+ * [hasMicPermission] is false, and the audio-route chooser asks for
+ * BLUETOOTH_CONNECT via [bluetoothConnectPermission] when the
+ * Bluetooth route is chosen and [shouldRequestBluetoothConnect] is
+ * true. No permission is ever requested just because the app opened
+ * or rotated.
+ */
+object RingivaPermissionHelper {
+
+    /** The one-time bundle: mic, contacts, phone numbers (Telecom
+     *  account registration), notifications on Android 13+. */
+    fun initialPermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> {
+        val perms = mutableListOf(
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.READ_CONTACTS,
+            android.Manifest.permission.READ_PHONE_NUMBERS
+        )
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        return perms
+    }
+
+    private fun granted(context: android.content.Context, permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun missingInitialPermissions(context: android.content.Context): List<String> =
+        initialPermissions().filter { !granted(context, it) }
+
+    /** Pure timing rule: ask only when something is missing, it has
+     *  not been asked before, and no call is ringing/active. */
+    fun shouldRequestInitial(
+        missingCount: Int,
+        alreadyRequested: Boolean,
+        callInProgress: Boolean
+    ): Boolean = missingCount > 0 && !alreadyRequested && !callInProgress
+
+    fun hasMicPermission(context: android.content.Context): Boolean =
+        granted(context, android.Manifest.permission.RECORD_AUDIO)
+
+    fun hasContactsPermission(context: android.content.Context): Boolean =
+        granted(context, android.Manifest.permission.READ_CONTACTS)
+
+    /** The runtime Bluetooth permission to request, or null below
+     *  Android 12 where the capped legacy BLUETOOTH permission
+     *  already covers the route. */
+    fun bluetoothConnectPermission(
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): String? =
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            android.Manifest.permission.BLUETOOTH_CONNECT
+        } else {
+            null
+        }
+
+    fun hasBluetoothConnectPermission(context: android.content.Context): Boolean {
+        val permission = bluetoothConnectPermission() ?: return true
+        return granted(context, permission)
+    }
+
+    /** True when choosing the Bluetooth route must first ask for
+     *  BLUETOOTH_CONNECT (Android 12+, not yet granted). */
+    fun shouldRequestBluetoothConnect(context: android.content.Context): Boolean =
+        bluetoothConnectPermission() != null &&
+            !hasBluetoothConnectPermission(context)
 }
 
 /**

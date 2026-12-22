@@ -10,7 +10,9 @@ class SipWakeLockManager(context: Context) {
 
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var incomingWakeLock: PowerManager.WakeLock? = null
-    private var proximityWakeLock: PowerManager.WakeLock? = null
+    // FIX (1.1.25, m-07): the duplicate proximity wake lock that
+    // lived here is deleted (zero callers, grep-verified).
+    // AudioRouteManager owns the single route-aware implementation.
 
     init {
         try {
@@ -25,12 +27,6 @@ class SipWakeLockManager(context: Context) {
                 "Ringiva:IncomingCallWakeLock"
             )?.apply { setReferenceCounted(false) }
 
-            if (powerManager != null && powerManager.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
-                proximityWakeLock = powerManager.newWakeLock(
-                    PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
-                    "Ringiva:ProximityScreenOff"
-                )?.apply { setReferenceCounted(false) }
-            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to initialize wake locks: ${e.message}")
         }
@@ -76,29 +72,8 @@ class SipWakeLockManager(context: Context) {
         }
     }
 
-    fun acquireProximityWakeLock() {
-        try {
-            if (proximityWakeLock?.isHeld == false) {
-                proximityWakeLock?.acquire(10 * 60 * 1000L) // 10 minutes max
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error acquiring proximity wake lock: ${e.message}")
-        }
-    }
-
-    fun releaseProximityWakeLock() {
-        try {
-            if (proximityWakeLock?.isHeld == true) {
-                proximityWakeLock?.release()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error releasing proximity wake lock: ${e.message}")
-        }
-    }
-
     fun releaseAll() {
         releaseCpuWakeLock()
         releaseIncomingWakeLock()
-        releaseProximityWakeLock()
     }
 }

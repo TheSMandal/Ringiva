@@ -23,9 +23,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import app.netlify.ringiva.audio.DtmfPlayer
 import app.netlify.ringiva.data.preferences.DialPadConfig
 import app.netlify.ringiva.ui.components.DialPadPresets
-import app.netlify.ringiva.ui.components.DialPadView
+import app.netlify.ringiva.ui.screens.keypad.ConfigurableNumericKeypad
 import app.netlify.ringiva.ui.components.SettingsIconCircle
 import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +44,23 @@ fun DialPadCustomizerScreen(
 ) {
     val currentConfig by viewModel.dialPadConfig.collectAsState()
     var previewConfig by remember(currentConfig) { mutableStateOf(currentConfig) }
+    // Preview digits behave like the real Dial tab (M-06): they type
+    // into this number line, with the same key tone/haptics.
+    var previewNumber by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val dtmfPlayer = remember { DtmfPlayer(context) }
+    DisposableEffect(Unit) {
+        onDispose { dtmfPlayer.release() }
+    }
+
+    // M-07: choosing a preset/reset keeps the user's toggle choices
+    // (haptics, key sound, animated press) instead of silently
+    // turning them back on.
+    fun mergePreset(preset: DialPadConfig): DialPadConfig = preset.copy(
+        hapticFeedback = previewConfig.hapticFeedback,
+        buttonSound = previewConfig.buttonSound,
+        animatedPress = previewConfig.animatedPress
+    )
 
     Scaffold(
         topBar = {
@@ -52,9 +73,9 @@ fun DialPadCustomizerScreen(
                 },
                 actions = {
                     IconButton(onClick = {
-                        val defaultPreset = DialPadPresets.presets[0]
-                        previewConfig = defaultPreset
-                        viewModel.preferences.updateDialPadConfig(defaultPreset)
+                        val merged = mergePreset(DialPadPresets.presets[0])
+                        previewConfig = merged
+                        viewModel.preferences.updateDialPadConfig(merged)
                     }) {
                         Icon(Icons.Default.RestartAlt, contentDescription = "Reset to Default")
                     }
@@ -92,10 +113,51 @@ fun DialPadCustomizerScreen(
                         letterSpacing = 1.sp
                     )
 
-                    DialPadView(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (previewNumber.isEmpty()) {
+                            Text(
+                                text = "Tap keys to preview",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = previewNumber,
+                                fontSize = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // The REAL Dial keypad composable — the preview
+                    // cannot drift from the Dial tab again.
+                    ConfigurableNumericKeypad(
                         config = previewConfig,
-                        onDigitPress = {},
-                        onZeroLongPress = {}
+                        onDigit = { digit ->
+                            dtmfPlayer.playTone(
+                                digit,
+                                previewConfig.buttonSound,
+                                previewConfig.hapticFeedback
+                            )
+                            if (previewNumber.length < 32) previewNumber += digit
+                        },
+                        onZeroLongPress = {
+                            dtmfPlayer.playTone(
+                                '0',
+                                previewConfig.buttonSound,
+                                previewConfig.hapticFeedback
+                            )
+                            if (previewNumber.length < 32) previewNumber += "+"
+                        },
+                        modifier = Modifier.padding(horizontal = 3.dp)
                     )
                 }
             }
@@ -119,8 +181,9 @@ fun DialPadCustomizerScreen(
                         FilterChip(
                             selected = isSelected,
                             onClick = {
-                                previewConfig = presetItem
-                                viewModel.preferences.updateDialPadConfig(presetItem)
+                                val merged = mergePreset(presetItem)
+                                previewConfig = merged
+                                viewModel.preferences.updateDialPadConfig(merged)
                             },
                             label = { Text(presetItem.preset, fontSize = 12.sp) },
                             colors = FilterChipDefaults.filterChipColors(

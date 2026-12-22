@@ -24,7 +24,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.netlify.ringiva.data.entity.CallRecordEntity
 import app.netlify.ringiva.data.entity.ContactEntity
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import app.netlify.ringiva.ui.components.RingivaLogo
+import app.netlify.ringiva.ui.components.SaveContactFlowHost
+import app.netlify.ringiva.ui.components.SaveContactFlowState
 import app.netlify.ringiva.ui.screens.contacts.AddEditContactDialog
 import app.netlify.ringiva.ui.theme.RingivaCallRed
 import app.netlify.ringiva.ui.theme.RingivaGreen
@@ -41,11 +45,13 @@ fun RecentsScreen(
     modifier: Modifier = Modifier
 ) {
     val allCalls by viewModel.callHistory.collectAsState()
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("All", "Incoming", "Outgoing", "Missed", "Rejected", "Failed")
 
     var selectedCallForDetail by remember { mutableStateOf<CallRecordEntity?>(null) }
     var contactToSaveFromRecents by remember { mutableStateOf<ContactEntity?>(null) }
+    val saveContactFlow = remember { SaveContactFlowState() }
 
     val filteredCalls = remember(allCalls, selectedTab) {
         when (selectedTab) {
@@ -169,10 +175,16 @@ fun RecentsScreen(
                     call.callerName, call.callerNumber, call.sipUri
                 )
                 viewModel.blockNumber(call.callerNumber, display.name)
+                android.widget.Toast.makeText(
+                    context, "Number blocked", android.widget.Toast.LENGTH_SHORT
+                ).show()
             },
             onDelete = {
                 selectedCallForDetail = null
                 viewModel.deleteCallRecord(call)
+                android.widget.Toast.makeText(
+                    context, "Call record deleted", android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }
@@ -182,16 +194,25 @@ fun RecentsScreen(
             contact = contact,
             onDismiss = { contactToSaveFromRecents = null },
             onSave = { updated, saveToDevice ->
-                viewModel.saveContact(updated, saveToDevice)
-                contactToSaveFromRecents = null
-                android.widget.Toast.makeText(
-                    viewModel.getApplication(),
-                    "Saved ${updated.name} to contacts",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
+                saveContactFlow.request(context, updated, saveToDevice) { contact, toDevice, denied ->
+                    viewModel.saveContactDetailed(contact, toDevice) { result ->
+                        val msg = when {
+                            denied -> "Saved in Ringiva only — phone address book permission was not granted"
+                            result == RingivaViewModel.SaveContactResult.SAVED_TO_DEVICE_AND_APP -> "Saved ${contact.name} to phone address book"
+                            result == RingivaViewModel.SaveContactResult.DEVICE_SAVE_FAILED -> "Saved in Ringiva — could not save to phone address book"
+                            result == RingivaViewModel.SaveContactResult.FAILED -> "Could not save contact"
+                            else -> "Saved ${contact.name} to contacts"
+                        }
+                        android.widget.Toast.makeText(
+                            context, msg, android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    contactToSaveFromRecents = null
+                }
             }
         )
     }
+    SaveContactFlowHost(saveContactFlow)
 }
 
 @Composable
@@ -304,7 +325,7 @@ fun CallHistoryItem(
                         )
                         Text("•", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = call.codec,
+                            text = call.codec.ifBlank { "Unknown" },
                             style = MaterialTheme.typography.bodySmall,
                             color = RingivaGreen,
                             fontSize = 11.sp

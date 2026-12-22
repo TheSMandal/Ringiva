@@ -55,15 +55,6 @@ data class DndConfig(
 )
 
 @Immutable
-data class RecordingConfig(
-    val mode: String = "Manual", // Off, Manual, All Calls, Incoming, Outgoing
-    val format: String = "WAV", // WAV, AAC
-    val quality: String = "High",
-    val autoDeleteDays: Int = 0, // 0 = never
-    val showNotification: Boolean = true
-)
-
-@Immutable
 data class ThemeConfig(
     val themeMode: String = "System", // Light, Dark, AMOLED, System, Dynamic, Custom
     val accentColorHex: String = "#5CB82A", // Ringiva official lime green
@@ -85,7 +76,50 @@ data class RingtoneConfig(
 
 class RingivaPreferences(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("ringiva_prefs", Context.MODE_PRIVATE)
+        context.applicationContext
+            .getSharedPreferences("ringiva_prefs", Context.MODE_PRIVATE)
+
+    companion object {
+        @Volatile
+        private var INSTANCE: RingivaPreferences? = null
+
+        /**
+         * Process-wide singleton (v1.1.25, audit m-14). The old code
+         * constructed a fresh RingivaPreferences at 12 sites —
+         * including per-second inside the call service — each one
+         * re-loading every config from disk and holding its own
+         * StateFlows, so instances could disagree. All callers must
+         * use getInstance(); the constructor stays public only for
+         * source compatibility. Holds no Context (only the
+         * SharedPreferences), so it cannot leak an Activity.
+         */
+        fun getInstance(context: Context): RingivaPreferences =
+            INSTANCE ?: synchronized(this) {
+                INSTANCE ?: RingivaPreferences(context).also { INSTANCE = it }
+            }
+    }
+
+    // Type-safe getters (audit m-14): a restored/corrupt value of
+    // the wrong type falls back to the default instead of throwing
+    // ClassCastException and crash-looping every launch.
+    private fun safeBoolean(key: String, default: Boolean): Boolean =
+        try { safeBoolean(key, default) } catch (_: Throwable) { default }
+
+    private fun safeInt(key: String, default: Int): Int =
+        try { safeInt(key, default) } catch (_: Throwable) { default }
+
+    private fun safeFloat(key: String, default: Float): Float =
+        try { safeFloat(key, default) } catch (_: Throwable) { default }
+
+    private fun safeString(key: String, default: String?): String? =
+        try { safeString(key, default) } catch (_: Throwable) { default }
+
+    private fun safeStringSet(key: String): Set<String> =
+        try {
+            prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        } catch (_: Throwable) {
+            emptySet()
+        }
 
     private val _dialPadConfig = MutableStateFlow(loadDialPadConfig())
     val dialPadConfig: StateFlow<DialPadConfig> = _dialPadConfig.asStateFlow()
@@ -100,9 +134,6 @@ class RingivaPreferences(context: Context) {
     // Notifications). All default true — today's behaviour.
     private val _notificationConfig = MutableStateFlow(loadNotificationConfig())
     val notificationConfig: StateFlow<NotificationConfig> = _notificationConfig.asStateFlow()
-
-    private val _recordingConfig = MutableStateFlow(loadRecordingConfig())
-    val recordingConfig: StateFlow<RecordingConfig> = _recordingConfig.asStateFlow()
 
     private val _themeConfig = MutableStateFlow(loadThemeConfig())
     val themeConfig: StateFlow<ThemeConfig> = _themeConfig.asStateFlow()
@@ -127,7 +158,7 @@ class RingivaPreferences(context: Context) {
     fun getDisabledCodecIds(): Set<String> = _disabledCodecIds.value
 
     private fun loadDisabledCodecIds(): Set<String> =
-        prefs.getStringSet("codec_disabled_ids", emptySet())?.toSet() ?: emptySet()
+        safeStringSet("codec_disabled_ids")
 
     // Echo cancellation (PJSIP software EC, Speex AEC). Default ON
     // since 1.1.24 with a route-aware tail (full 200 ms loudspeaker,
@@ -156,7 +187,7 @@ class RingivaPreferences(context: Context) {
         // in Settings → Call Quality afterwards; that choice then
         // sticks (flag already set).
         if (EchoCancellationPolicy.shouldResetPreferenceToOn(
-                prefs.getBoolean("aec_default_on_migrated_1124", false)
+                safeBoolean("aec_default_on_migrated_1124", false)
             )
         ) {
             prefs.edit()
@@ -165,7 +196,7 @@ class RingivaPreferences(context: Context) {
                 .apply()
             return true
         }
-        return prefs.getBoolean("audio_ec_enabled", true)
+        return safeBoolean("audio_ec_enabled", true)
     }
 
     // Incoming call ringtone (v1.1.9, Settings → Ringtone). The choice
@@ -192,14 +223,14 @@ class RingivaPreferences(context: Context) {
     }
 
     private fun loadRingtoneConfig(): RingtoneConfig {
-        val rawSource = prefs.getString("ring_source", "default") ?: "default"
+        val rawSource = safeString("ring_source", "default") ?: "default"
         val source = if (rawSource in setOf("default", "builtin", "phone", "custom", "silent")) rawSource else "default"
         return RingtoneConfig(
             source = source,
-            builtinId = prefs.getString("ring_builtin", "chime") ?: "chime",
-            phoneUri = prefs.getString("ring_phone_uri", null),
-            customName = prefs.getString("ring_custom_name", null),
-            customPath = prefs.getString("ring_custom_path", null)
+            builtinId = safeString("ring_builtin", "chime") ?: "chime",
+            phoneUri = safeString("ring_phone_uri", null),
+            customName = safeString("ring_custom_name", null),
+            customPath = safeString("ring_custom_path", null)
         )
     }
 
@@ -208,7 +239,7 @@ class RingivaPreferences(context: Context) {
     // STARRED sync — the user never starred anything inside Ringiva —
     // so after the migration Favourites starts EMPTY, as he asked.
     fun isFavoriteAutoMigrationDone(): Boolean =
-        prefs.getBoolean("fav_migrated_no_autofav", false)
+        safeBoolean("fav_migrated_no_autofav", false)
 
     fun markFavoriteAutoMigrationDone() {
         prefs.edit().putBoolean("fav_migrated_no_autofav", true).apply()
@@ -218,14 +249,15 @@ class RingivaPreferences(context: Context) {
     // rows written by the partial-dial bug (a contact's name stored with
     // only a prefix of the contact's number, e.g. "Rumi" / "9775").
     fun isHistoryNameRepairDone(): Boolean =
-        prefs.getBoolean("history_name_repair_1119", false)
+        safeBoolean("history_name_repair_1119", false)
 
     fun markHistoryNameRepairDone() {
         prefs.edit().putBoolean("history_name_repair_1119", true).apply()
     }
 
     // Dialpad
-    fun updateDialPadConfig(config: DialPadConfig) {
+    fun updateDialPadConfig(rawConfig: DialPadConfig) {
+        val config = sanitizeDialPadConfig(rawConfig)
         _dialPadConfig.value = config
         prefs.edit().apply {
             putString("dp_preset", config.preset)
@@ -247,19 +279,19 @@ class RingivaPreferences(context: Context) {
 
     private fun loadDialPadConfig(): DialPadConfig {
         var config = DialPadConfig(
-            preset = prefs.getString("dp_preset", "Vivo Stock") ?: "Vivo Stock",
-            buttonSizeDp = prefs.getInt("dp_btn_size", 58),
-            spacingDp = prefs.getInt("dp_spacing", 12),
-            cornerRadiusDp = prefs.getInt("dp_radius", 8),
-            numberFontSizeSp = prefs.getInt("dp_num_size", 28),
-            letterFontSizeSp = prefs.getInt("dp_let_size", 7),
-            isBold = prefs.getBoolean("dp_bold", true),
-            hapticFeedback = prefs.getBoolean("dp_haptic", true),
-            buttonSound = prefs.getBoolean("dp_sound", true),
-            animatedPress = prefs.getBoolean("dp_anim", true),
-            backgroundStyle = prefs.getString("dp_bg_style", "Flat") ?: "Flat",
-            transparencyAlpha = prefs.getFloat("dp_alpha", 1.0f),
-            density = prefs.getString("dp_density", "Compact") ?: "Compact"
+            preset = safeString("dp_preset", "Vivo Stock") ?: "Vivo Stock",
+            buttonSizeDp = safeInt("dp_btn_size", 58),
+            spacingDp = safeInt("dp_spacing", 12),
+            cornerRadiusDp = safeInt("dp_radius", 8),
+            numberFontSizeSp = safeInt("dp_num_size", 28),
+            letterFontSizeSp = safeInt("dp_let_size", 7),
+            isBold = safeBoolean("dp_bold", true),
+            hapticFeedback = safeBoolean("dp_haptic", true),
+            buttonSound = safeBoolean("dp_sound", true),
+            animatedPress = safeBoolean("dp_anim", true),
+            backgroundStyle = safeString("dp_bg_style", "Flat") ?: "Flat",
+            transparencyAlpha = safeFloat("dp_alpha", 1.0f),
+            density = safeString("dp_density", "Compact") ?: "Compact"
         )
         // One-time Steel Pro migration (REQUIRED for existing installs):
         // changing defaults alone does not change a phone that already
@@ -268,7 +300,7 @@ class RingivaPreferences(context: Context) {
         // Pro and persist it. Any value differing from the old defaults
         // means the user customised it — leave it untouched. Runs once,
         // guarded by dp_migrated_steelpro.
-        if (!prefs.getBoolean("dp_migrated_steelpro", false)) {
+        if (!safeBoolean("dp_migrated_steelpro", false)) {
             val editor = prefs.edit().putBoolean("dp_migrated_steelpro", true)
             val isOldDefault = config.preset == "Ringiva Premium" &&
                 config.buttonSizeDp == 72 &&
@@ -303,7 +335,7 @@ class RingivaPreferences(context: Context) {
         // Stock preset once. Any value differing from the Steel Pro
         // defaults means the user customised it — leave it untouched.
         // Runs once, guarded by dp_migrated_vivo_stock.
-        if (!prefs.getBoolean("dp_migrated_vivo_stock", false)) {
+        if (!safeBoolean("dp_migrated_vivo_stock", false)) {
             val editor = prefs.edit().putBoolean("dp_migrated_vivo_stock", true)
             val isSteelDefault = config.preset == "Steel Pro" &&
                 config.buttonSizeDp == 58 &&
@@ -335,11 +367,33 @@ class RingivaPreferences(context: Context) {
             }
             editor.apply()
         }
-        return config
+        return sanitizeDialPadConfig(config)
     }
 
+    private fun sanitizeDialPadConfig(config: DialPadConfig): DialPadConfig =
+        config.copy(
+            preset = PreferenceSanitizer.validText(config.preset, "Vivo Stock", 64),
+            buttonSizeDp = PreferenceSanitizer.dialButtonSizeDp(config.buttonSizeDp),
+            spacingDp = PreferenceSanitizer.dialSpacingDp(config.spacingDp),
+            cornerRadiusDp = PreferenceSanitizer.dialCornerRadiusDp(config.cornerRadiusDp),
+            numberFontSizeSp = PreferenceSanitizer.dialNumberFontSp(config.numberFontSizeSp),
+            letterFontSizeSp = PreferenceSanitizer.dialLetterFontSp(config.letterFontSizeSp),
+            backgroundStyle = PreferenceSanitizer.validChoice(
+                config.backgroundStyle,
+                setOf("Flat", "Filled", "Glass", "Outlined", "Glyph"),
+                "Flat"
+            ),
+            transparencyAlpha = PreferenceSanitizer.clampAlpha(config.transparencyAlpha),
+            density = PreferenceSanitizer.validChoice(
+                config.density,
+                setOf("Compact", "Comfortable", "Spacious"),
+                "Compact"
+            )
+        )
+
     // Caller ID
-    fun updateCallerIdConfig(config: CallerIdConfig) {
+    fun updateCallerIdConfig(rawConfig: CallerIdConfig) {
+        val config = sanitizeCallerIdConfig(rawConfig)
         _callerIdConfig.value = config
         prefs.edit().apply {
             putString("cid_preset", config.preset)
@@ -359,22 +413,42 @@ class RingivaPreferences(context: Context) {
 
     private fun loadCallerIdConfig(): CallerIdConfig {
         return CallerIdConfig(
-            preset = prefs.getString("cid_preset", "Ringiva Modern") ?: "Ringiva Modern",
-            isFullScreen = prefs.getBoolean("cid_fullscreen", true),
-            nameFontSizeSp = prefs.getInt("cid_name_size", 26),
-            numberFontSizeSp = prefs.getInt("cid_num_size", 18),
-            uriFontSizeSp = prefs.getInt("cid_uri_size", 14),
-            isBold = prefs.getBoolean("cid_bold", true),
-            alignment = prefs.getString("cid_align", "Center") ?: "Center",
-            position = prefs.getString("cid_pos", "Top-Center") ?: "Top-Center",
-            backgroundMode = prefs.getString("cid_bg", "Gradient") ?: "Gradient",
-            showSipUri = prefs.getBoolean("cid_show_uri", true),
-            showAccountName = prefs.getBoolean("cid_show_acc", true)
-        )
+            preset = safeString("cid_preset", "Ringiva Modern") ?: "Ringiva Modern",
+            isFullScreen = safeBoolean("cid_fullscreen", true),
+            nameFontSizeSp = safeInt("cid_name_size", 26),
+            numberFontSizeSp = safeInt("cid_num_size", 18),
+            uriFontSizeSp = safeInt("cid_uri_size", 14),
+            isBold = safeBoolean("cid_bold", true),
+            alignment = safeString("cid_align", "Center") ?: "Center",
+            position = safeString("cid_pos", "Top-Center") ?: "Top-Center",
+            backgroundMode = safeString("cid_bg", "Gradient") ?: "Gradient",
+            showSipUri = safeBoolean("cid_show_uri", true),
+            showAccountName = safeBoolean("cid_show_acc", true)
+        ).let { sanitizeCallerIdConfig(it) }
     }
 
+    private fun sanitizeCallerIdConfig(config: CallerIdConfig): CallerIdConfig =
+        config.copy(
+            preset = PreferenceSanitizer.validText(config.preset, "Ringiva Modern", 64),
+            nameFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.nameFontSizeSp),
+            numberFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.numberFontSizeSp),
+            uriFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.uriFontSizeSp),
+            alignment = PreferenceSanitizer.validChoice(
+                config.alignment, setOf("Center", "Left", "Right"), "Center"
+            ),
+            position = PreferenceSanitizer.validChoice(
+                config.position, setOf("Top-Center", "Middle", "Card"), "Top-Center"
+            ),
+            backgroundMode = PreferenceSanitizer.validChoice(
+                config.backgroundMode,
+                setOf("Gradient", "Blur", "Minimal", "AMOLED"),
+                "Gradient"
+            )
+        )
+
     // DND
-    fun updateDndConfig(config: DndConfig) {
+    fun updateDndConfig(rawConfig: DndConfig) {
+        val config = sanitizeDndConfig(rawConfig)
         _dndConfig.value = config
         prefs.edit().apply {
             putBoolean("dnd_enabled", config.isEnabled)
@@ -393,18 +467,26 @@ class RingivaPreferences(context: Context) {
 
     private fun loadDndConfig(): DndConfig {
         return DndConfig(
-            isEnabled = prefs.getBoolean("dnd_enabled", false),
-            scheduled = prefs.getBoolean("dnd_sched", false),
-            startHour = prefs.getInt("dnd_sh", 22),
-            startMinute = prefs.getInt("dnd_sm", 0),
-            endHour = prefs.getInt("dnd_eh", 7),
-            endMinute = prefs.getInt("dnd_em", 0),
-            silenceRingtone = prefs.getBoolean("dnd_ring", true),
-            silenceVibration = prefs.getBoolean("dnd_vib", true),
-            rejectCalls = prefs.getBoolean("dnd_reject", false),
-            allowFavorites = prefs.getBoolean("dnd_fav", true)
-        )
+            isEnabled = safeBoolean("dnd_enabled", false),
+            scheduled = safeBoolean("dnd_sched", false),
+            startHour = safeInt("dnd_sh", 22),
+            startMinute = safeInt("dnd_sm", 0),
+            endHour = safeInt("dnd_eh", 7),
+            endMinute = safeInt("dnd_em", 0),
+            silenceRingtone = safeBoolean("dnd_ring", true),
+            silenceVibration = safeBoolean("dnd_vib", true),
+            rejectCalls = safeBoolean("dnd_reject", false),
+            allowFavorites = safeBoolean("dnd_fav", true)
+        ).let { sanitizeDndConfig(it) }
     }
+
+    private fun sanitizeDndConfig(config: DndConfig): DndConfig =
+        config.copy(
+            startHour = PreferenceSanitizer.clampHour(config.startHour),
+            startMinute = PreferenceSanitizer.clampMinute(config.startMinute),
+            endHour = PreferenceSanitizer.clampHour(config.endHour),
+            endMinute = PreferenceSanitizer.clampMinute(config.endMinute)
+        )
 
     // FIX (1.1.19): Notifications toggles. Defaults are all true —
     // exactly today's behaviour; nothing changes until the user flips
@@ -422,38 +504,16 @@ class RingivaPreferences(context: Context) {
 
     private fun loadNotificationConfig(): NotificationConfig {
         return NotificationConfig(
-            incomingCall = prefs.getBoolean("notif_incoming", true),
-            activeCall = prefs.getBoolean("notif_active", true),
-            silencedCall = prefs.getBoolean("notif_silenced", true),
-            backgroundService = prefs.getBoolean("notif_service", true)
-        )
-    }
-
-    // Recording
-    fun updateRecordingConfig(config: RecordingConfig) {
-        _recordingConfig.value = config
-        prefs.edit().apply {
-            putString("rec_mode", config.mode)
-            putString("rec_format", config.format)
-            putString("rec_quality", config.quality)
-            putInt("rec_autodel", config.autoDeleteDays)
-            putBoolean("rec_notif", config.showNotification)
-            apply()
-        }
-    }
-
-    private fun loadRecordingConfig(): RecordingConfig {
-        return RecordingConfig(
-            mode = prefs.getString("rec_mode", "Manual") ?: "Manual",
-            format = prefs.getString("rec_format", "WAV") ?: "WAV",
-            quality = prefs.getString("rec_quality", "High") ?: "High",
-            autoDeleteDays = prefs.getInt("rec_autodel", 0),
-            showNotification = prefs.getBoolean("rec_notif", true)
+            incomingCall = safeBoolean("notif_incoming", true),
+            activeCall = safeBoolean("notif_active", true),
+            silencedCall = safeBoolean("notif_silenced", true),
+            backgroundService = safeBoolean("notif_service", true)
         )
     }
 
     // Theme
-    fun updateThemeConfig(config: ThemeConfig) {
+    fun updateThemeConfig(rawConfig: ThemeConfig) {
+        val config = sanitizeThemeConfig(rawConfig)
         _themeConfig.value = config
         prefs.edit().apply {
             putString("theme_mode", config.themeMode)
@@ -465,11 +525,26 @@ class RingivaPreferences(context: Context) {
 
     private fun loadThemeConfig(): ThemeConfig {
         return ThemeConfig(
-            themeMode = prefs.getString("theme_mode", "System") ?: "System",
-            accentColorHex = prefs.getString("theme_accent", "#5CB82A") ?: "#5CB82A",
-            dialPadColorHex = prefs.getString("theme_dp_color", "#5CB82A") ?: "#5CB82A"
-        )
+            themeMode = safeString("theme_mode", "System") ?: "System",
+            accentColorHex = safeString("theme_accent", "#5CB82A") ?: "#5CB82A",
+            dialPadColorHex = safeString("theme_dp_color", "#5CB82A") ?: "#5CB82A"
+        ).let { sanitizeThemeConfig(it) }
     }
+
+    private fun sanitizeThemeConfig(config: ThemeConfig): ThemeConfig =
+        config.copy(
+            themeMode = PreferenceSanitizer.validChoice(
+                config.themeMode,
+                setOf("Light", "Dark", "AMOLED", "System", "Dynamic", "Custom"),
+                "System"
+            ),
+            accentColorHex = PreferenceSanitizer.validColorHex(
+                config.accentColorHex, "#5CB82A"
+            ),
+            dialPadColorHex = PreferenceSanitizer.validColorHex(
+                config.dialPadColorHex, "#5CB82A"
+            )
+        )
 
     // Country & International Dialing
     fun updateSelectedCountry(country: CountryDialingInfo) {
@@ -498,14 +573,14 @@ class RingivaPreferences(context: Context) {
     }
 
     private fun loadSelectedCountry(): CountryDialingInfo {
-        val manuallySelected = prefs.getBoolean("country_manually_selected", false)
+        val manuallySelected = safeBoolean("country_manually_selected", false)
         if (!manuallySelected) {
             return CountryDialingHelper.DEFAULT_COUNTRY
         }
-        val iso = prefs.getString("country_iso", "IN") ?: "IN"
-        val name = prefs.getString("country_name", "India") ?: "India"
-        val dial = prefs.getString("country_dial_code", "+91") ?: "+91"
-        val flag = prefs.getString("country_flag", "🇮🇳") ?: "🇮🇳"
+        val iso = PreferenceSanitizer.validText(safeString("country_iso", "IN"), "IN", 8)
+        val name = PreferenceSanitizer.validText(safeString("country_name", "India"), "India", 64)
+        val dial = PreferenceSanitizer.validText(safeString("country_dial_code", "+91"), "+91", 8)
+        val flag = PreferenceSanitizer.validText(safeString("country_flag", "🇮🇳"), "🇮🇳", 16)
         return CountryDialingInfo(iso, name, dial, flag)
     }
 
@@ -532,25 +607,31 @@ class RingivaPreferences(context: Context) {
     }
 
     private fun loadCallScreenConfig(): CallScreenConfig {
-        val rawPreset = prefs.getString("cs_preset", "vivo") ?: "vivo"
+        val rawPreset = safeString("cs_preset", "vivo") ?: "vivo"
         // Migrate old preset names ("Vivo", "OPPO", ...) to design ids.
         val preset = if (CallScreenDesigns.ALL.any { it.id == rawPreset }) rawPreset
             else CallScreenDesigns.idForOldPreset(rawPreset)
         val defaultForPreset = CallScreenConfig.forDesign(preset)
         return CallScreenConfig(
             preset = preset,
-            backgroundType = prefs.getString("cs_bg_type", defaultForPreset.backgroundType) ?: defaultForPreset.backgroundType,
-            solidColorHex = prefs.getString("cs_solid_color", defaultForPreset.solidColorHex) ?: defaultForPreset.solidColorHex,
-            gradientId = prefs.getString("cs_gradient_id", defaultForPreset.gradientId) ?: defaultForPreset.gradientId,
-            customImageUri = prefs.getString("cs_custom_image_uri", null),
-            buttonShape = prefs.getString("cs_btn_shape", defaultForPreset.buttonShape) ?: defaultForPreset.buttonShape,
-            avatarStyle = prefs.getString("cs_avatar_style", defaultForPreset.avatarStyle) ?: defaultForPreset.avatarStyle,
-            accentColorHex = prefs.getString("cs_accent_hex", defaultForPreset.accentColorHex) ?: defaultForPreset.accentColorHex,
-            textColorHex = prefs.getString("cs_text_hex", defaultForPreset.textColorHex) ?: defaultForPreset.textColorHex,
-            showAccountBanner = prefs.getBoolean("cs_show_banner", defaultForPreset.showAccountBanner),
-            showSipUri = prefs.getBoolean("cs_show_sip_uri", defaultForPreset.showSipUri),
-            nameSize = prefs.getString("cs_name_size", "M") ?: "M",
-            gestureOverride = prefs.getString("cs_gesture_override", "") ?: ""
+            backgroundType = PreferenceSanitizer.validChoice(
+                safeString("cs_bg_type", defaultForPreset.backgroundType),
+                setOf("Gradient", "Solid", "Image"),
+                defaultForPreset.backgroundType
+            ),
+            solidColorHex = safeString("cs_solid_color", defaultForPreset.solidColorHex) ?: defaultForPreset.solidColorHex,
+            gradientId = safeString("cs_gradient_id", defaultForPreset.gradientId) ?: defaultForPreset.gradientId,
+            customImageUri = safeString("cs_custom_image_uri", null),
+            buttonShape = safeString("cs_btn_shape", defaultForPreset.buttonShape) ?: defaultForPreset.buttonShape,
+            avatarStyle = safeString("cs_avatar_style", defaultForPreset.avatarStyle) ?: defaultForPreset.avatarStyle,
+            accentColorHex = safeString("cs_accent_hex", defaultForPreset.accentColorHex) ?: defaultForPreset.accentColorHex,
+            textColorHex = safeString("cs_text_hex", defaultForPreset.textColorHex) ?: defaultForPreset.textColorHex,
+            showAccountBanner = safeBoolean("cs_show_banner", defaultForPreset.showAccountBanner),
+            showSipUri = safeBoolean("cs_show_sip_uri", defaultForPreset.showSipUri),
+            nameSize = PreferenceSanitizer.validChoice(
+                safeString("cs_name_size", "M"), setOf("S", "M", "L"), "M"
+            ),
+            gestureOverride = safeString("cs_gesture_override", "") ?: ""
         )
     }
 }

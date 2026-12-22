@@ -136,14 +136,6 @@ fun CallerIdCustomizerScreen(
                                 fontSize = previewConfig.numberFontSizeSp.sp,
                                 textAlign = TextAlign.Center
                             )
-                            if (previewConfig.showSipUri) {
-                                Text(
-                                    text = "sip:samim@voiphone.org",
-                                    color = Color.White.copy(alpha = 0.5f),
-                                    fontSize = previewConfig.uriFontSizeSp.sp,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
                         }
 
                         // Mini Call Buttons
@@ -264,21 +256,6 @@ fun CallerIdCustomizerScreen(
                     }
 
                     // Toggles
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Show SIP URI on Screen", fontSize = 14.sp)
-                        Switch(
-                            checked = previewConfig.showSipUri,
-                            onCheckedChange = {
-                                previewConfig = previewConfig.copy(showSipUri = it)
-                                viewModel.preferences.updateCallerIdConfig(previewConfig)
-                            }
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

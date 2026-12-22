@@ -31,7 +31,17 @@ fun NetworkDiagnosticsScreen(
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val (networkType, networkDesc) = remember { viewModel.getNetworkInfo() }
+    // Real current network, re-read on every probe — not frozen at
+    // first composition (M-15).
+    var networkInfo by remember { mutableStateOf(viewModel.getNetworkInfo()) }
+    val networkType = networkInfo.first
+    // The ViewModel description invents speed/generation labels;
+    // show only what the transport check actually measured.
+    val networkDesc = when {
+        networkInfo.second.contains("High Speed") -> "Connected"
+        networkInfo.second.contains("4G/5G") -> "Connected"
+        else -> networkInfo.second
+    }
 
     var stunResult by remember { mutableStateOf<StunResult?>(null) }
     var dnsResult by remember { mutableStateOf<DnsResult?>(null) }
@@ -50,6 +60,7 @@ fun NetworkDiagnosticsScreen(
     val activeAccount by viewModel.activeAccount.collectAsState()
 
     fun runProbe() {
+        networkInfo = viewModel.getNetworkInfo()
         coroutineScope.launch {
             isTesting = true
             // STUN: the account's configured server, else Google's public
@@ -149,8 +160,14 @@ fun NetworkDiagnosticsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("SIP Re-registration on Switch", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("Enabled (Instant)", color = RingivaGreen, fontWeight = FontWeight.SemiBold)
+                        Text("SIP Registration", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val regStatus = activeAccount?.status
+                        Text(
+                            text = regStatus ?: "No account",
+                            color = if (regStatus == "Registered") RingivaGreen
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

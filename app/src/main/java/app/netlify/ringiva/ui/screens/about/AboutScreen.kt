@@ -3,6 +3,7 @@ package app.netlify.ringiva.ui.screens.about
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,7 +55,9 @@ fun AboutScreen(
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             context.startActivity(intent)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            Toast.makeText(context, "Could not open this link", Toast.LENGTH_SHORT).show()
+        }
     }
 
     Scaffold(
@@ -262,7 +265,7 @@ fun AboutScreen(
                     SpecRow("SIP Engine Architecture", DeveloperConfig.SIP_ENGINE_NAME)
                     SpecRow("License", "GPL-3.0")
                     SpecRow("Digest Authentication", "RFC 2617 / RFC 3261")
-                    SpecRow("NAT Traversal Engine", "RFC 5389 STUN / ICE")
+                    SpecRow("NAT Diagnostics", "RFC 5389 STUN")
                     SpecRow("Credential Storage", "Android Keystore AES-GCM")
                     SpecRow("Copyright", DeveloperConfig.COPYRIGHT)
                 }

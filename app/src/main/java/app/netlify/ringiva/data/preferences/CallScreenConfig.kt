@@ -85,10 +85,11 @@ data class CallScreenConfig(
     companion object {
         private val RingivaGreenFallback = Color(0xFF5CB82A)
 
-        fun parseHexOr(hex: String, fallback: Color): Color = try {
-            Color(android.graphics.Color.parseColor(hex))
-        } catch (_: Throwable) {
-            fallback
+        fun parseHexOr(hex: String, fallback: Color): Color {
+            // SafeColor (audit m-15): corrupt stored hex can never
+            // throw here; it falls back instead of crash-looping.
+            val argb = app.netlify.ringiva.data.SafeColor.parseArgbOrNull(hex)
+            return if (argb != null) Color(argb) else fallback
         }
 
         /** Stock config for one of the 20 designs (used by the Studio

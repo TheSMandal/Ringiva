@@ -68,13 +68,13 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "Codec",
-                    value = stats.codec ?: "—",
+                    value = stats.codec ?: "Unknown",
                     icon = Icons.Default.GraphicEq,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Bitrate",
-                    value = stats.bitrate ?: "—",
+                    value = stats.bitrate ?: "Unknown",
                     icon = Icons.Default.Speed,
                     modifier = Modifier.weight(1f)
                 )
@@ -83,13 +83,13 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "Packet Loss",
-                    value = stats.packetLossPct?.let { "$it%" } ?: "—",
+                    value = stats.packetLossPct?.let { "$it%" } ?: "Unknown",
                     icon = Icons.Default.CompareArrows,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Jitter",
-                    value = stats.jitterMs?.let { "$it ms" } ?: "—",
+                    value = stats.jitterMs?.let { "$it ms" } ?: "Unknown",
                     icon = Icons.Default.Timeline,
                     modifier = Modifier.weight(1f)
                 )
@@ -98,13 +98,15 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "RTT / Latency",
-                    value = stats.rttMs?.let { "$it ms" } ?: "—",
+                    value = stats.rttMs?.let { "$it ms" } ?: "Unknown",
                     icon = Icons.Default.Timer,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Network",
-                    value = stats.networkType,
+                    // No media sample yet: the stored network/route
+                    // are defaults, not measurements.
+                    value = if (stats.codec == null) "Unknown" else stats.networkType,
                     icon = Icons.Default.Wifi,
                     modifier = Modifier.weight(1f)
                 )
@@ -113,14 +115,14 @@ fun CallQualityMonitorView(
             Row(modifier = Modifier.fillMaxWidth()) {
                 MetricItem(
                     label = "Audio Route",
-                    value = stats.audioRoute,
+                    value = if (stats.codec == null) "Unknown" else stats.audioRoute,
                     icon = Icons.Default.VolumeUp,
                     modifier = Modifier.weight(1f)
                 )
                 MetricItem(
                     label = "Encryption",
                     value = when (stats.isEncrypted) {
-                        true -> stats.encryptionType ?: "SRTP"
+                        true -> "SRTP" // suite is not measured; do not claim AES-128
                         false -> "Unencrypted"
                         null -> "Unknown"
                     },
@@ -146,7 +148,7 @@ fun CallQualityMonitorView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = stats.rtpStatus,
+                        text = if (stats.codec == null) "Unknown" else stats.rtpStatus,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = RingivaGreen

@@ -3,4 +3,5 @@
      shared with the system installer, via FileProvider. -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <external-files-path name="recordings" path="RingivaRecordings/" />
 </paths>

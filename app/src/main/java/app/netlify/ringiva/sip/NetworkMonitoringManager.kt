@@ -5,17 +5,34 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Watches the DEFAULT network only (FIX 1.1.25, R-05).
+ *
+ * The old monitor registered for every INTERNET network: with Wi-Fi
+ * and mobile both up, capabilities flipped per network, onLost for
+ * one network declared Offline while the other was still up, IP
+ * comparisons crossed networks, and startMonitoring() stacked a new
+ * callback on every call (app start + boot receiver) — rebuild
+ * storms that could delete accounts under a ringing INVITE.
+ *
+ * Now: one default-network callback, idempotent start, and every
+ * engine action debounced/coalesced so a flapping interface produces
+ * one rebuild for the settled state, not one per flap. The engine
+ * additionally guards ringing calls (reconnectOnNetworkChange).
+ */
 class NetworkMonitoringManager private constructor(private val context: Context) {
 
     private val monitorScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -28,11 +45,24 @@ class NetworkMonitoringManager private constructor(private val context: Context)
     private val _isNetworkAvailable = MutableStateFlow(true)
     val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
 
-    private var lastTransportType: Int? = null
-    private var lastIpAddress: String? = null
+    private val monitoringStarted = AtomicBoolean(false)
+
+    // Settled-state snapshot of the default network. Actions compare
+    // against this, never against another network's values.
+    @Volatile private var defaultNetwork: Network? = null
+    @Volatile private var lastTransportType: Int? = null
+    @Volatile private var lastIpAddress: String? = null
+    @Volatile private var wasOffline: Boolean = false
+
+    private var pendingActionJob: Job? = null
+    private val actionLock = Any()
 
     companion object {
         private const val TAG = "RingivaNetworkMonitor"
+
+        /** Coalescing window: interface flaps inside it produce one
+         *  engine action for the final settled state. */
+        private const val DEBOUNCE_MS = 1500L
 
         @Volatile
         private var INSTANCE: NetworkMonitoringManager? = null
@@ -46,65 +76,93 @@ class NetworkMonitoringManager private constructor(private val context: Context)
         }
     }
 
+    /** Idempotent: repeated calls register exactly one callback. */
     fun startMonitoring() {
-        if (connectivityManager == null) return
-
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
+        val cm = connectivityManager ?: return
+        if (!monitoringStarted.compareAndSet(false, true)) {
+            Log.d(TAG, "startMonitoring: already monitoring, ignoring")
+            return
+        }
         try {
-            connectivityManager.registerNetworkCallback(
-                request,
-                object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
-                        Log.d(TAG, "Network became available")
-                        _isNetworkAvailable.value = true
-                        updateStatus(network)
-                        checkIpChange(network)
-                        handleNetworkRecovery()
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    Log.d(TAG, "Default network available: $network")
+                    _isNetworkAvailable.value = true
+                    val previous = defaultNetwork
+                    defaultNetwork = network
+                    updateStatus(network)
+                    val recoveredFromOffline = wasOffline
+                    wasOffline = false
+                    when {
+                        previous != null && previous != network ->
+                            scheduleInterfaceSwitch(network)
+                        recoveredFromOffline ->
+                            scheduleRecovery()
+                        else -> checkIpChange(network)
                     }
+                }
 
-                    override fun onLost(network: Network) {
-                        Log.d(TAG, "Network lost")
-                        _isNetworkAvailable.value = false
-                        _networkStatus.value = "Offline (Reconnecting...)"
-                    }
+                override fun onLost(network: Network) {
+                    // Only the default network's loss is Offline. If
+                    // another network becomes default, onAvailable
+                    // follows immediately and recovery is scheduled
+                    // from there — no rebuild for the gap itself.
+                    if (network != defaultNetwork) return
+                    Log.d(TAG, "Default network lost: $network")
+                    defaultNetwork = null
+                    lastTransportType = null
+                    lastIpAddress = null
+                    wasOffline = true
+                    _isNetworkAvailable.value = false
+                    _networkStatus.value = "Offline (Reconnecting...)"
+                }
 
-                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                        // FIX (1.1.19): a same-network IP change (DHCP
-                        // renew, router reboot) does not change
-                        // capabilities, so checkIpChange was never reached
-                        // for it — the SIP contact went stale while the
-                        // badge still said "Registered". Link-properties
-                        // changes catch exactly that case.
-                        checkIpChange(network)
-                    }
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (network != defaultNetwork) return
+                    // Same-network IP change (DHCP renew, router
+                    // reboot): capabilities do not change, so this is
+                    // the only signal the SIP contact went stale.
+                    checkIpChange(network)
+                }
 
-                    override fun onCapabilitiesChanged(
-                        network: Network,
-                        capabilities: NetworkCapabilities
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    capabilities: NetworkCapabilities
+                ) {
+                    if (network != defaultNetwork) return
+                    val currentTransport = transportOf(capabilities)
+                    val previousTransport = lastTransportType
+                    lastTransportType = currentTransport
+                    updateStatus(network)
+                    if (previousTransport != null && currentTransport != -1 &&
+                        previousTransport != currentTransport
                     ) {
-                        val currentTransport = when {
-                            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkCapabilities.TRANSPORT_WIFI
-                            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkCapabilities.TRANSPORT_CELLULAR
-                            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkCapabilities.TRANSPORT_ETHERNET
-                            else -> -1
-                        }
-
-                        if (lastTransportType != null && lastTransportType != currentTransport && currentTransport != -1) {
-                            Log.d(TAG, "Network interface transition detected: $lastTransportType -> $currentTransport")
-                            handleNetworkInterfaceSwitch(network, currentTransport)
-                        }
-                        lastTransportType = currentTransport
-                        updateStatus(network)
+                        Log.d(
+                            TAG,
+                            "Default network transport transition: " +
+                                "$previousTransport -> $currentTransport"
+                        )
+                        scheduleInterfaceSwitch(network)
+                    } else {
                         checkIpChange(network)
                     }
                 }
-            )
+            })
+            Log.i(TAG, "Default-network monitoring started")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to register network callback", e)
+            monitoringStarted.set(false)
+            Log.e(TAG, "Failed to register default network callback", e)
         }
+    }
+
+    private fun transportOf(capabilities: NetworkCapabilities): Int = when {
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+            NetworkCapabilities.TRANSPORT_WIFI
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+            NetworkCapabilities.TRANSPORT_CELLULAR
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+            NetworkCapabilities.TRANSPORT_ETHERNET
+        else -> -1
     }
 
     private fun updateStatus(network: Network) {
@@ -119,26 +177,49 @@ class NetworkMonitoringManager private constructor(private val context: Context)
         _networkStatus.value = status
     }
 
-    private fun handleNetworkInterfaceSwitch(network: Network, newTransport: Int) {
-        monitorScope.launch {
-            // Full engine rebuild on network switch (Wi-Fi <-> Cellular):
-            // a bare re-REGISTER is not enough — the transports stay bound
-            // to the old interface/IP. SipEngine.reconnectOnNetworkChange
-            // removes the accounts, recreates the transports and re-adds
-            // the accounts (or, when a call is active, does the lighter
-            // re-register + media repair instead of tearing down accounts
-            // under a live call).
-            Log.i(TAG, "Triggering full SIP engine rebuild due to network switch")
+    /**
+     * Debounce/coalesce: a newer scheduled action replaces a pending
+     * one, and the action runs only if the network it was scheduled
+     * for is still the default when the window expires.
+     */
+    private fun scheduleDebounced(network: Network?, action: () -> Unit) {
+        synchronized(actionLock) {
+            pendingActionJob?.cancel()
+            pendingActionJob = monitorScope.launch {
+                delay(DEBOUNCE_MS)
+                if (network != null && network != defaultNetwork) {
+                    Log.d(TAG, "Debounced action dropped: $network no longer default")
+                    return@launch
+                }
+                action()
+            }
+        }
+    }
+
+    private fun scheduleInterfaceSwitch(network: Network) {
+        scheduleDebounced(network) {
+            // Full engine rebuild on interface switch (Wi-Fi <->
+            // cellular): transports stay bound to the old interface,
+            // so a bare re-REGISTER is not enough. The engine guards
+            // live AND ringing calls (lighter repair instead of
+            // tearing down accounts under a call).
+            Log.i(TAG, "Triggering SIP engine rebuild for settled network switch")
             SipEngine.getInstance(context).reconnectOnNetworkChange(network)
         }
     }
 
+    private fun scheduleRecovery() {
+        scheduleDebounced(defaultNetwork) {
+            Log.i(TAG, "Network restored: re-verifying SIP registration")
+            SipEngine.getInstance(context).reRegisterAllAccounts()
+        }
+    }
+
     /**
-     * Detects a local IP address change on the active network (e.g. the
-     * Wi-Fi router gave a new address, or the interface switched). A new
-     * IP means the SIP contact is stale and an in-progress call's audio
-     * path may be broken — SipEngine.handleIpChange re-registers and
-     * re-establishes the media bridge for active calls.
+     * Detects a local IP change on the default network. A new IP
+     * means the SIP contact is stale and an in-progress call's audio
+     * path may be broken — SipEngine.handleIpChange re-registers,
+     * re-INVITEs a live call (R-06) and re-establishes the bridge.
      */
     private fun checkIpChange(network: Network) {
         val current = currentIpAddress(network) ?: return
@@ -146,7 +227,7 @@ class NetworkMonitoringManager private constructor(private val context: Context)
         lastIpAddress = current
         if (last != null && last != current) {
             Log.i(TAG, "Local IP changed: $last -> $current; re-establishing SIP + call audio")
-            monitorScope.launch {
+            scheduleDebounced(network) {
                 SipEngine.getInstance(context).handleIpChange()
             }
         }
@@ -162,13 +243,6 @@ class NetworkMonitoringManager private constructor(private val context: Context)
                 ?: props.linkAddresses.firstOrNull()?.address?.hostAddress
         } catch (_: Throwable) {
             null
-        }
-    }
-
-    private fun handleNetworkRecovery() {
-        monitorScope.launch {
-            Log.i(TAG, "Network restored: re-verifying SIP registration")
-            SipEngine.getInstance(context).reRegisterAllAccounts()
         }
     }
 }

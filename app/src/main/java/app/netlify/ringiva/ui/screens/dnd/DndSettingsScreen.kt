@@ -7,7 +7,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.VolumeOff
@@ -32,6 +34,13 @@ fun DndSettingsScreen(
 ) {
     val dndConfig by viewModel.dndConfig.collectAsState()
     var currentConfig by remember(dndConfig) { mutableStateOf(dndConfig) }
+    // Which time the picker is editing: true = start, false = end.
+    var pickingStart by remember { mutableStateOf<Boolean?>(null) }
+
+    fun applyConfig(updated: app.netlify.ringiva.data.preferences.DndConfig) {
+        currentConfig = updated
+        viewModel.preferences.updateDndConfig(updated)
+    }
 
     Scaffold(
         topBar = {
@@ -82,7 +91,14 @@ fun DndSettingsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (currentConfig.isEnabled) "DND is actively silencing calls" else "Calls will ring normally",
+                                text = when {
+                                !currentConfig.isEnabled -> "Calls will ring normally"
+                                currentConfig.rejectCalls -> "DND is on — calls are rejected as busy"
+                                !currentConfig.silenceRingtone && !currentConfig.silenceVibration ->
+                                    "DND is on — calls still ring and vibrate, but no pop-up is shown"
+                                currentConfig.scheduled -> "DND is on — silencing follows the schedule below"
+                                else -> "DND is actively silencing calls"
+                            },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -96,6 +112,98 @@ fun DndSettingsScreen(
                             currentConfig = updated
                             viewModel.preferences.updateDndConfig(updated)
                         }
+                    )
+                }
+            }
+
+            // Schedule (M-10): the engine already honours
+            // scheduled/start/end incl. overnight windows; this card
+            // is the missing control, in the same row style.
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, SteelBorder),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Schedule",
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconCircle(icon = Icons.Default.Schedule)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Use Schedule", fontSize = 14.sp)
+                            Text(
+                                "Silence only between the start and end times. Applies only while Do Not Disturb is on.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = currentConfig.scheduled,
+                            onCheckedChange = { applyConfig(currentConfig.copy(scheduled = it)) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickingStart = true },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconCircle(icon = Icons.Default.Schedule)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Start Time", fontSize = 14.sp)
+                            Text(
+                                formatDndTime(currentConfig.startHour, currentConfig.startMinute),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { pickingStart = false },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconCircle(icon = Icons.Default.Schedule)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("End Time", fontSize = 14.sp)
+                            Text(
+                                formatDndTime(currentConfig.endHour, currentConfig.endMinute),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = when {
+                            currentConfig.startHour == currentConfig.endHour &&
+                                currentConfig.startMinute == currentConfig.endMinute ->
+                                "Start and end are the same — DND stays on all day."
+                            (currentConfig.startHour * 60 + currentConfig.startMinute) >
+                                (currentConfig.endHour * 60 + currentConfig.endMinute) ->
+                                "Overnight schedule: silences from ${formatDndTime(currentConfig.startHour, currentConfig.startMinute)} until ${formatDndTime(currentConfig.endHour, currentConfig.endMinute)} next morning."
+                            else ->
+                                "Silences from ${formatDndTime(currentConfig.startHour, currentConfig.startMinute)} to ${formatDndTime(currentConfig.endHour, currentConfig.endMinute)}."
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -208,4 +316,64 @@ fun DndSettingsScreen(
             }
         }
     }
+
+    // Start/end time picker, in the app's existing dialog style.
+    pickingStart?.let { isStart ->
+        val timeState = rememberTimePickerState(
+            initialHour = if (isStart) currentConfig.startHour else currentConfig.endHour,
+            initialMinute = if (isStart) currentConfig.startMinute else currentConfig.endMinute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { pickingStart = null },
+            title = {
+                Text(
+                    text = if (isStart) "DND Start Time" else "DND End Time",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                TimePicker(state = timeState)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        applyConfig(
+                            if (isStart) {
+                                currentConfig.copy(
+                                    startHour = timeState.hour,
+                                    startMinute = timeState.minute
+                                )
+                            } else {
+                                currentConfig.copy(
+                                    endHour = timeState.hour,
+                                    endMinute = timeState.minute
+                                )
+                            }
+                        )
+                        pickingStart = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Set")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingStart = null }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+}
+
+private fun formatDndTime(hour: Int, minute: Int): String {
+    val h12 = when {
+        hour == 0 -> 12
+        hour > 12 -> hour - 12
+        else -> hour
+    }
+    val amPm = if (hour < 12) "AM" else "PM"
+    return String.format("%d:%02d %s", h12, minute, amPm)
 }

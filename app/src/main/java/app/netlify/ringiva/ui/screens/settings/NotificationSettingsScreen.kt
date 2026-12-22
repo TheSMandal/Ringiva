@@ -116,11 +116,10 @@ fun NotificationSettingsScreen(
                     if (it) {
                         SipKeepAliveService.start(settingsContext)
                     } else {
-                        try {
-                            settingsContext.stopService(
-                                Intent(settingsContext, SipKeepAliveService::class.java)
-                            )
-                        } catch (_: Throwable) {}
+                        // FIX (1.1.25, R-12): stop() also cancels both
+                        // revival alarms, so OFF cannot be undone by a
+                        // pending watchdog/heartbeat alarm.
+                        try { SipKeepAliveService.stop(settingsContext) } catch (_: Throwable) {}
                     }
                 }
             )

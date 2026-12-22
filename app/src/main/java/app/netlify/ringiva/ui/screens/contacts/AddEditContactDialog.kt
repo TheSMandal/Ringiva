@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -25,12 +26,12 @@ fun AddEditContactDialog(
     onDismiss: () -> Unit,
     onSave: (ContactEntity, Boolean) -> Unit
 ) {
-    var name by remember { mutableStateOf(contact?.name ?: "") }
-    var primaryNumber by remember { mutableStateOf(contact?.primaryNumber ?: "") }
-    var secondaryNumber by remember { mutableStateOf(contact?.secondaryNumber ?: "") }
-    var sipUri by remember { mutableStateOf(contact?.sipUri ?: "") }
-    var isFavorite by remember { mutableStateOf(contact?.isFavorite ?: false) }
-    var saveToDevice by remember { mutableStateOf(contact?.isDeviceContact ?: false) }
+    var name by rememberSaveable { mutableStateOf(contact?.name ?: "") }
+    var primaryNumber by rememberSaveable { mutableStateOf(contact?.primaryNumber ?: "") }
+    var secondaryNumber by rememberSaveable { mutableStateOf(contact?.secondaryNumber ?: "") }
+    var sipUri by rememberSaveable { mutableStateOf(contact?.sipUri ?: "") }
+    var isFavorite by rememberSaveable { mutableStateOf(contact?.isFavorite ?: false) }
+    var saveToDevice by rememberSaveable { mutableStateOf(contact?.isDeviceContact ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

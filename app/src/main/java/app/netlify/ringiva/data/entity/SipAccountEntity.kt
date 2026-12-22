@@ -26,7 +26,7 @@ data class SipAccountEntity(
     // Advanced options
     val regInterval: Int = 3600,
     val regExpiry: Int = 3600,
-    val regRetry: Int = 60,
+    val regRetry: Int = 30, // matches the engine's long-standing retry interval
     val sipOutbound: Boolean = false,
     val rport: Boolean = true,
     val keepAlive: Boolean = true,
@@ -36,7 +36,7 @@ data class SipAccountEntity(
     val natTraversal: String = "STUN",
     val dnsSrv: Boolean = true,
     val ipVersion: String = "IPv4", // IPv4, IPv6, Dual
-    val userAgent: String = "Ringiva/1.0 (Android)",
+    val userAgent: String = "Ringiva/1.1.25 (Android)", // current-version form (audit m-18); stale built-ins are normalised by AccountConfigPolicy
     val localSipPort: Int = 5060,
     val rtpPortStart: Int = 4000,
     val rtpPortEnd: Int = 4050,

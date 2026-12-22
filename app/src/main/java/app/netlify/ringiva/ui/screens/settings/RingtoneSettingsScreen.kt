@@ -36,7 +36,10 @@ import app.netlify.ringiva.data.preferences.RingtoneConfig
 import app.netlify.ringiva.ui.components.SettingsIconCircle
 import app.netlify.ringiva.ui.theme.SteelBorder
 import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,6 +156,12 @@ fun RingtoneSettingsScreen(
             copyingCustom = false
             if (copied != null) {
                 select("custom", customName = copied.first, customPath = copied.second)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Could not use this audio file as a ringtone",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -315,7 +324,25 @@ fun RingtoneSettingsScreen(
             if (config.source == "custom" && config.customPath != null) {
                 OutlinedButton(
                     onClick = {
+                        // Delete the copied file too — clearing only
+                        // the preference left it orphaned (m-01).
+                        val pathToDelete = config.customPath
                         select("default", customName = null, customPath = null)
+                        if (pathToDelete != null) {
+                            scope.launch {
+                                val deleted = withContext(Dispatchers.IO) {
+                                    val file = File(pathToDelete)
+                                    !file.exists() || file.delete()
+                                }
+                                if (!deleted) {
+                                    Toast.makeText(
+                                        context,
+                                        "Custom ringtone removed, but its file could not be deleted",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {

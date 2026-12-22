@@ -9,6 +9,9 @@ interface SipAccountDao {
     @Query("SELECT * FROM sip_accounts ORDER BY isDefault DESC, id ASC")
     fun getAllAccountsFlow(): Flow<List<SipAccountEntity>>
 
+    @Query("SELECT * FROM sip_accounts ORDER BY isDefault DESC, id ASC")
+    suspend fun getAllAccountsList(): List<SipAccountEntity>
+
     @Query("SELECT * FROM sip_accounts WHERE isEnabled = 1")
     suspend fun getEnabledAccounts(): List<SipAccountEntity>
 
@@ -29,6 +32,12 @@ interface SipAccountDao {
 
     @Query("UPDATE sip_accounts SET isDefault = 0")
     suspend fun clearDefaultFlags()
+
+    /** Set Default also enables Stay-registered (audit M-40,
+     *  recorded choice): a default account that is not registered
+     *  can never be dialled from, which made "default" a lie. */
+    @Query("UPDATE sip_accounts SET isDefault = 1, isEnabled = 1 WHERE id = :id")
+    suspend fun setDefaultAndEnable(id: Long)
 
     @Query("UPDATE sip_accounts SET status = :status, lastError = :error, lastResponseCode = :code, lastRegisteredAt = :timestamp WHERE id = :id")
     suspend fun updateRegistrationStatus(id: Long, status: String, error: String?, code: Int, timestamp: Long)

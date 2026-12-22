@@ -42,6 +42,7 @@ fun SipAccountsScreen(
     val isTesting by viewModel.isTestingRegistration.collectAsState()
     val testReport by viewModel.testReport.collectAsState()
     var showTestDialog by remember { mutableStateOf(false) }
+    var accountToDelete by remember { mutableStateOf<SipAccountEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -119,12 +120,54 @@ fun SipAccountsScreen(
                                 showTestDialog = true
                                 viewModel.testAccountRegistration(account)
                             },
-                            onDelete = { viewModel.deleteAccount(account) }
+                            onDelete = { accountToDelete = account }
                         )
                     }
                 }
             }
         }
+    }
+
+    // M-16: deleting an account asks first, in the same dialog
+    // style as the contact-delete confirmation.
+    accountToDelete?.let { account ->
+        AlertDialog(
+            onDismissRequest = { accountToDelete = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("Delete SIP Account?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "'${account.accountName}' will be deleted and unregistered. " +
+                        "You will need its password to add it again. This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteAccount(account)
+                        accountToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete Permanently", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { accountToDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 
     if (showTestDialog) {

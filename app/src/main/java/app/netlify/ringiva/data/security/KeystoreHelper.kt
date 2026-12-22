@@ -67,6 +67,24 @@ object KeystoreHelper {
         return entry.secretKey
     }
 
+    /** Thrown when a password cannot be encrypted with the
+     *  AndroidKeyStore key. Saving must fail loudly with this —
+     *  never silently store a reversible encoding instead. */
+    class EncryptionFailedException(message: String, cause: Throwable? = null) :
+        Exception(message, cause)
+
+    /**
+     * Encrypts [plainText] with AES-256-GCM. Throws
+     * [EncryptionFailedException] on any keystore failure
+     * (v1.1.25, audit M-26): the old fallback stored "obf:" +
+     * Base64 plaintext, logged only, silently downgrading
+     * credential storage on a real device. Callers (account
+     * Save/Test) must catch this and tell the user the password
+     * could not be saved securely; [encryptResult] is the
+     * Result-shaped twin for callers that prefer it. Legacy "obf:"
+     * values written by old builds still decrypt (see
+     * [decryptResult]) and are re-encrypted properly on next save.
+     */
     fun encrypt(plainText: String): String {
         if (plainText.isEmpty()) return ""
         return try {
@@ -80,28 +98,23 @@ object KeystoreHelper {
             System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
             Base64.encodeToString(combined, Base64.NO_WRAP)
         } catch (e: Exception) {
-            // WARNING (audit m5): this fallback is reversible Base64
-            // obfuscation, NOT encryption — anyone who reads the stored
-            // value can decode the password. It exists only for emulator
-            // unit tests where the hardware keystore is unavailable, and
-            // must never be the silent path on a real device. Logged
-            // loudly so a real-device keystore failure is visible in
-            // logcat instead of silently downgrading password storage.
-            // It is deliberately NOT gated behind BuildConfig.DEBUG:
-            // the callers (AddEditAccountScreen Save / Test Registration)
-            // invoke encrypt() with no exception handling, so throwing
-            // here in release would crash the save flow. If a caller is
-            // ever made exception-safe, this fallback should be removed
-            // for release builds.
-            Log.w(
-                TAG,
-                "AndroidKeyStore unavailable (${e.message}); storing password " +
-                    "as reversible \"obf:\" Base64 — NOT encrypted. This must " +
-                    "never happen on a real device."
+            Log.w(TAG, "AndroidKeyStore encryption failed: ${e.message}")
+            throw EncryptionFailedException(
+                "Password could not be encrypted securely — " +
+                    "the AndroidKeyStore key is unavailable. " +
+                    "Please try again; the account was not saved.",
+                e
             )
-            "obf:" + Base64.encodeToString(plainText.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
     }
+
+    /** Result-shaped [encrypt]: failure instead of a throw. */
+    fun encryptResult(plainText: String): Result<String> =
+        try {
+            Result.success(encrypt(plainText))
+        } catch (e: EncryptionFailedException) {
+            Result.failure(e)
+        }
 
     /**
      * Decrypts [encryptedText], distinguishing failure from "no password".
@@ -163,9 +176,10 @@ object KeystoreHelper {
     /**
      * Legacy decrypt: returns the plaintext, or "" on any failure.
      *
-     * Kept only because the existing callers (SipEngine and
-     * AddEditAccountScreen) call this signature and cannot be changed
-     * from here. It now logs a warning on failure instead of failing
+     * Kept only for legacy callers. The account edit screen must
+     * use [decryptResult] (via RingivaViewModel.storedPasswordResult)
+     * so an unreadable stored password is shown as an error instead
+     * of a blank field that Save then overwrites (audit M-26). It now logs a warning on failure instead of failing
      * silently. New callers must use [decryptResult] so a stored
      * password that cannot be decrypted is distinguishable from "no
      * password stored" and can be reported to the user.

@@ -1,6 +1,12 @@
 package app.netlify.ringiva.ui.screens.call
 
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -69,6 +75,21 @@ fun ActiveCallScreen(
 
     var showDtmfKeypad by remember { mutableStateOf(false) }
     var showRouteChooser by remember { mutableStateOf(false) }
+    var showBtRationale by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setAudioRoute(AudioDeviceRoute.BLUETOOTH)
+        } else {
+            Toast.makeText(
+                context,
+                "Bluetooth permission not granted — headset audio may not work",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
     val dialConfig by viewModel.dialPadConfig.collectAsState()
     val screenConfig by viewModel.callScreenConfig.collectAsState()
     val currentAudioRoute by viewModel.currentAudioRoute.collectAsState()
@@ -160,7 +181,20 @@ fun ActiveCallScreen(
                 label = if (session.isRecording) "Stop Rec" else "Record",
                 isActive = session.isRecording,
                 activeColor = RingivaCallRed,
-                onClick = { viewModel.toggleRecording() },
+                onClick = {
+                    // M-36: a failed record start/stop must say so.
+                    if (!viewModel.toggleRecording()) {
+                        Toast.makeText(
+                            context,
+                            if (session.isRecording) {
+                                "Could not stop recording"
+                            } else {
+                                "Could not start recording"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
                 // FIX (1.1.18): while recording, the elapsed recording
                 // time (mm:ss, ticking live with the call timer) shows
                 // under "Stop Rec". Nothing shows when not recording.
@@ -271,7 +305,14 @@ fun ActiveCallScreen(
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (design.hasHdBadge && session.state == CallState.CONNECTED) {
+                    // HD only when the negotiated codec is really
+                    // wideband — never just because the design has
+                    // an HD badge slot (M-15).
+                    val negotiatedCodec = session.stats.codec.orEmpty()
+                    val isHdCodec = negotiatedCodec.contains("G.722", ignoreCase = true) ||
+                        negotiatedCodec.contains("G722", ignoreCase = true) ||
+                        negotiatedCodec.contains("Opus", ignoreCase = true)
+                    if (design.hasHdBadge && session.state == CallState.CONNECTED && isHdCodec) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = fg.copy(alpha = 0.15f)
@@ -292,7 +333,7 @@ fun ActiveCallScreen(
                 // Avatar matching the selected design's avatar style
                 val initial = identity.displayName.take(1).uppercase().ifBlank { "?" }
                 val avatarColor = try {
-                    Color(android.graphics.Color.parseColor(identity.avatarColorHex))
+                    Color(app.netlify.ringiva.data.SafeColor.parseArgbOrNull(identity.avatarColorHex) ?.toInt() ?: 0xFF757575.toInt())
                 } catch (_: Throwable) {
                     accentColor
                 }
@@ -502,10 +543,54 @@ fun ActiveCallScreen(
             routes = speakerRoutes,
             currentRoute = currentAudioRoute,
             onRouteSelected = { route ->
-                viewModel.setAudioRoute(route)
                 showRouteChooser = false
+                // M-34: Bluetooth route needs BLUETOOTH_CONNECT on
+                // Android 12+ — explain, then ask, at point of use.
+                val needsBtPermission = route == AudioDeviceRoute.BLUETOOTH &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    ContextCompat.checkSelfPermission(
+                        context, android.Manifest.permission.BLUETOOTH_CONNECT
+                    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (needsBtPermission) {
+                    showBtRationale = true
+                } else {
+                    viewModel.setAudioRoute(route)
+                }
             },
             onDismiss = { showRouteChooser = false }
+        )
+    }
+
+    if (showBtRationale) {
+        AlertDialog(
+            onDismissRequest = { showBtRationale = false },
+            title = { Text("Bluetooth Access", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Ringiva needs Bluetooth permission to use your headset for call audio."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBtRationale = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            bluetoothPermissionLauncher.launch(
+                                android.Manifest.permission.BLUETOOTH_CONNECT
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                ) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBtRationale = false }) {
+                    Text("Not Now")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
         )
     }
 }

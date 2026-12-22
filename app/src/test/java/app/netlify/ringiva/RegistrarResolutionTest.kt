@@ -197,4 +197,47 @@ class RegistrarResolutionTest {
                 transport = "TCP"))
         )
     }
+
+    @Test
+    fun tlsRegistrarUriUsesSipsAnd5061() {
+        // FIX (1.1.25, R-10): TLS must not register to sip:host on
+        // the plaintext 5060 default.
+        assertEquals(
+            "sips:sip.example.com:5061;transport=tls",
+            SipRegistrar.registrarUri(account(server = "sip.example.com", transport = "TLS"))
+        )
+        // An explicitly written non-default port is kept.
+        assertEquals(
+            "sips:sip.example.com:5081;transport=tls",
+            SipRegistrar.registrarUri(
+                account(server = "sip.example.com", transport = "TLS", sipPort = 5081)
+            )
+        )
+    }
+
+    @Test
+    fun tlsProxyUriNeverDowngrades() {
+        // FIX (1.1.25, R-10): ";lr" present must not skip the
+        // transport suffix, and a written plaintext transport is
+        // replaced for a TLS account.
+        assertEquals(
+            "sips:proxy.example;transport=tls;lr",
+            SipRegistrar.proxyUri(account(
+                server = "sip.example.com", outboundProxy = "proxy.example;lr",
+                transport = "TLS"))
+        )
+        assertEquals(
+            "sips:proxy.example;transport=tls;lr",
+            SipRegistrar.proxyUri(account(
+                server = "sip.example.com",
+                outboundProxy = "proxy.example;transport=udp;lr",
+                transport = "TLS"))
+        )
+        assertEquals(
+            "sip:proxy.example;transport=tcp;lr",
+            SipRegistrar.proxyUri(account(
+                server = "sip.example.com", outboundProxy = "proxy.example;lr",
+                transport = "TCP"))
+        )
+    }
 }

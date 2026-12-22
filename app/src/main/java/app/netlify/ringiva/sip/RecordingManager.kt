@@ -22,10 +22,30 @@ object RecordingManager {
     private var recordingCallId: String = ""
     private var recordingRemoteNumber: String = ""
     private var recordingRemoteName: String = ""
+    private var recordingDirection: String = "Unknown"
+    private var recordingAccount: String = "Unknown"
     // The call audio currently feeding the recorder (kept so stop can
-    // disconnect it before the recorder is deleted).
+    // disconnect it before the recorder is deleted). FIX (1.1.25,
+    // R-03): identity is tracked by conference portId, not wrapper
+    // object — a bridge rebuild hands back a NEW AudioMedia wrapper
+    // for the same port, and the old === check missed it, attaching
+    // the same port twice (double level) and detaching incompletely.
     private var attachedCallAudio: AudioMedia? = null
     private var attachedCaptureMedia: AudioMedia? = null
+    private var attachedCallPortId: Int = -1
+    private var attachedCapturePortId: Int = -1
+    // Whether the capture (mic) side is currently feeding the
+    // recorder. Gated on !isMuted && !isOnHold (R-03): speech the
+    // user believes is muted/held must never reach the WAV.
+    private var captureFeeding: Boolean = false
+
+    private fun captureShouldFeed(): Boolean {
+        val session = SipEngine.activeCall.value
+        return RecordingGatePolicy.feedCapture(
+            isMuted = session?.isMuted == true,
+            isOnHold = session?.isOnHold == true
+        )
+    }
 
     fun isRecordingActive(): Boolean = currentRecorder != null
 
@@ -50,16 +70,58 @@ object RecordingManager {
     fun attachCallAudio(callAudio: AudioMedia, captureMedia: AudioMedia) {
         synchronized(this) {
             val recorder = currentRecorder ?: return
-            if (attachedCallAudio === callAudio && attachedCaptureMedia === captureMedia) return
+            val callPortId = try { callAudio.portId } catch (_: Throwable) { -1 }
+            val capturePortId = try { captureMedia.portId } catch (_: Throwable) { -1 }
+            val feedCapture = captureShouldFeed()
+            if (attachedCallPortId == callPortId && callPortId >= 0 &&
+                attachedCapturePortId == capturePortId && capturePortId >= 0
+            ) {
+                // Same ports already attached: only the mute/hold
+                // gate may have changed.
+                refreshCaptureGateLocked(recorder, feedCapture)
+                return
+            }
             try {
+                // Detach the old pair before attaching the new one, so
+                // a rebuilt bridge never double-feeds the recorder.
+                detachCallAudioLocked(recorder)
                 callAudio.startTransmit(recorder)
-                captureMedia.startTransmit(recorder)
+                if (feedCapture) captureMedia.startTransmit(recorder)
                 attachedCallAudio = callAudio
                 attachedCaptureMedia = captureMedia
-                Log.i(TAG, "Recorder attached to call audio (both directions)")
+                attachedCallPortId = callPortId
+                attachedCapturePortId = capturePortId
+                captureFeeding = feedCapture
+                Log.i(TAG, "Recorder attached to call audio (captureFeeding=$feedCapture)")
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to attach recorder to call audio: ${e.message}", e)
             }
+        }
+    }
+
+    /**
+     * Re-apply the mute/hold capture gate after a mute or hold change
+     * (R-03). Must run on the PJSIP thread (start/stopTransmit).
+     * No-op when not recording or nothing is attached yet — the next
+     * attach applies the gate from the session state.
+     */
+    fun refreshCaptureGate() {
+        synchronized(this) {
+            val recorder = currentRecorder ?: return
+            refreshCaptureGateLocked(recorder, captureShouldFeed())
+        }
+    }
+
+    private fun refreshCaptureGateLocked(recorder: AudioMediaRecorder, feedCapture: Boolean) {
+        val capture = attachedCaptureMedia ?: return
+        if (feedCapture == captureFeeding) return
+        try {
+            if (feedCapture) capture.startTransmit(recorder)
+            else capture.stopTransmit(recorder)
+            captureFeeding = feedCapture
+            Log.i(TAG, "Recorder capture gate: feeding=$feedCapture")
+        } catch (e: Throwable) {
+            Log.e(TAG, "Recorder capture gate failed: ${e.message}", e)
         }
     }
 
@@ -67,11 +129,20 @@ object RecordingManager {
     fun detachCallAudio() {
         synchronized(this) {
             val recorder = currentRecorder ?: return
-            try { attachedCallAudio?.stopTransmit(recorder) } catch (_: Throwable) {}
-            try { attachedCaptureMedia?.stopTransmit(recorder) } catch (_: Throwable) {}
-            attachedCallAudio = null
-            attachedCaptureMedia = null
+            detachCallAudioLocked(recorder)
         }
+    }
+
+    private fun detachCallAudioLocked(recorder: AudioMediaRecorder) {
+        try { attachedCallAudio?.stopTransmit(recorder) } catch (_: Throwable) {}
+        if (captureFeeding) {
+            try { attachedCaptureMedia?.stopTransmit(recorder) } catch (_: Throwable) {}
+        }
+        attachedCallAudio = null
+        attachedCaptureMedia = null
+        attachedCallPortId = -1
+        attachedCapturePortId = -1
+        captureFeeding = false
     }
 
     /**
@@ -135,6 +206,15 @@ object RecordingManager {
                 recordingCallId = callId
                 recordingRemoteNumber = remoteNumber
                 recordingRemoteName = remoteName
+                // FIX (1.1.25, m-08): real direction/account from the
+                // live session, never invented "Call"/"Ringiva SIP".
+                val session = SipEngine.activeCall.value
+                recordingDirection = when (session?.isIncoming) {
+                    true -> "Incoming"
+                    false -> "Outgoing"
+                    null -> "Unknown"
+                }
+                recordingAccount = session?.accountName?.ifBlank { "Unknown" } ?: "Unknown"
 
                 Log.i(TAG, "Started PJSIP audio recording to ${file.absolutePath}")
                 return recorder
@@ -189,8 +269,8 @@ object RecordingManager {
                             filePath = file.absolutePath,
                             durationMs = (System.currentTimeMillis() - startTime).coerceAtLeast(0L),
                             timestamp = startTime,
-                            direction = "Call",
-                            sipAccount = "Ringiva SIP",
+                            direction = recordingDirection,
+                            sipAccount = recordingAccount,
                             fileSize = file.length()
                         )
                         db.callRecordingDao().insertRecording(entity)

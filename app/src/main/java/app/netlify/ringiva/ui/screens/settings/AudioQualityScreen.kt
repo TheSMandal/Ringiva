@@ -74,12 +74,12 @@ fun AudioQualityScreen(
                     SettingsIconCircle(icon = Icons.Default.GraphicEq)
                     Column {
                         Text(
-                            text = "Hardware DSP & Audio Filters",
+                            text = "Echo Cancellation & Audio",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Inspect acoustic echo cancellation, microphone gain standardizer, and noise suppression.",
+                            text = "Echo cancellation is controlled here. The other items show what this phone supports.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -114,7 +114,7 @@ fun AudioQualityScreen(
                             fontSize = 14.sp
                         )
                         Text(
-                            text = if (ecEnabled) "On — the other side will not hear their own voice back." else "Off — the other side may hear echo, especially on loudspeaker.",
+                            text = if (ecEnabled) "On — 200 ms on loudspeaker, 80 ms on earpiece, headset and Bluetooth." else "Off — the other side may hear echo, especially on loudspeaker.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -126,8 +126,40 @@ fun AudioQualityScreen(
                 }
             }
 
-            // Audio features list
-            features.forEach { feat ->
+            // Audio features list. Display text is corrected here
+            // (M-09): Android reporting a feature as available is not
+            // proof it is running, and the proximity sensor blanks
+            // the screen — it does not mute the microphone.
+            features.forEach { rawFeat ->
+                val feat = when {
+                    rawFeat.featureName.contains("Echo", ignoreCase = true) -> rawFeat.copy(
+                        statusText = if (ecEnabled) "On — 200 ms / 80 ms by route" else "Off",
+                        description = "Software echo cancellation in the call engine stops the other side hearing their own voice back. " +
+                            "Phone hardware AEC available: ${if (rawFeat.isHardwareSupported) "yes" else "no"} — availability alone does not mean it is running."
+                    )
+                    rawFeat.featureName.contains("Noise", ignoreCase = true) -> rawFeat.copy(
+                        isHardwareSupported = false,
+                        statusText = if (rawFeat.isHardwareSupported) "Supported by this phone" else "Not reported by this phone",
+                        description = "Noise suppression support reported by Android. Ringiva does not switch this on itself — the phone decides during calls."
+                    )
+                    rawFeat.featureName.contains("Gain", ignoreCase = true) -> rawFeat.copy(
+                        isHardwareSupported = false,
+                        statusText = if (rawFeat.isHardwareSupported) "Supported by this phone" else "Not reported by this phone",
+                        description = "Automatic gain control support reported by Android. Ringiva does not switch this on itself — the phone decides during calls."
+                    )
+                    rawFeat.featureName.contains("Focus", ignoreCase = true) -> rawFeat.copy(
+                        isHardwareSupported = false,
+                        statusText = "Managed by Android",
+                        description = "Android manages call audio focus; other apps may duck or pause during calls."
+                    )
+                    rawFeat.featureName.contains("Proximity", ignoreCase = true) -> rawFeat.copy(
+                        featureName = "Proximity Sensor (Screen Blank)",
+                        isHardwareSupported = false,
+                        statusText = "Blanks screen near your face",
+                        description = "Turns the screen off while the phone is against your face so your cheek does not tap buttons. It does not mute the microphone."
+                    )
+                    else -> rawFeat
+                }
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -159,13 +191,13 @@ fun AudioQualityScreen(
                                 )
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (feat.isHardwareSupported) RingivaGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                                    color = if (feat.featureName.contains("Echo", ignoreCase = true) && ecEnabled) RingivaGreen.copy(alpha = 0.2f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
                                 ) {
                                     Text(
                                         text = feat.statusText,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (feat.isHardwareSupported) RingivaGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (feat.featureName.contains("Echo", ignoreCase = true) && ecEnabled) RingivaGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }

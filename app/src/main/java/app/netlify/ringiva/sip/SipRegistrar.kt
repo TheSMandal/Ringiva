@@ -82,19 +82,28 @@ object SipRegistrar {
     fun proxyUri(account: SipAccountEntity): String? {
         val proxy = sanitizeProxyHost(account.outboundProxy)
         if (proxy.isBlank()) return null
-        if (proxy.contains(";lr", ignoreCase = true)) return "sip:$proxy"
-        val suffix = when (account.transport.uppercase()) {
+        // FIX (1.1.25, R-10): the proxy URI always carries the
+        // account's transport — the old builder returned early when
+        // ";lr" was present, so a TLS/TCP proxy could be contacted
+        // over plaintext UDP. A user-written ;transport= that
+        // disagrees with the account transport is replaced, never
+        // duplicated and never allowed to downgrade TLS.
+        val transport = account.transport.uppercase()
+        val suffix = when (transport) {
             "TCP" -> ";transport=tcp"
             "TLS" -> ";transport=tls"
             else -> ""
         }
-        val transportPart =
-            if (suffix.isNotEmpty() && !proxy.contains(";transport=", ignoreCase = true)) {
-                suffix
-            } else {
-                ""
-            }
-        return "sip:$proxy$transportPart;lr"
+        var body = proxy.replace(Regex(";lr(?=;|$)", RegexOption.IGNORE_CASE), "")
+        val existing = Regex(";transport=[^;]*", RegexOption.IGNORE_CASE).find(body)
+        body = when {
+            existing != null && suffix.isNotEmpty() ->
+                body.replace(existing.value, suffix)
+            existing != null -> body
+            else -> body + suffix
+        }
+        val scheme = if (transport == "TLS") "sips" else "sip"
+        return "$scheme:$body;lr"
     }
 
     /**
@@ -116,17 +125,30 @@ object SipRegistrar {
         return if (p in 1..65535) p else 5060
     }
 
-    /** Full registrar URI used for REGISTER and shown in the test dialog. */
+    /**
+     * Full registrar URI used for REGISTER and shown in the test
+     * dialog. FIX (1.1.25, R-10): a TLS account registers to a
+     * `sips:` URI on port 5061 by default (the old builder emitted
+     * `sip:host;transport=tls` with the 5060 default omitted, so TLS
+     * REGISTERs went to the plaintext port). An explicitly written
+     * non-default port is kept as written.
+     */
     fun registrarUri(account: SipAccountEntity): String {
         val host = resolveRegistrarHost(account)
         if (host.isBlank()) return ""
-        val port = registrarPort(account)
-        val suffix = when (account.transport.uppercase()) {
-            "TCP" -> ";transport=tcp"
-            "TLS" -> ";transport=tls"
-            else -> ""
+        val transport = account.transport.uppercase()
+        val writtenPort = registrarPort(account)
+        return when (transport) {
+            "TLS" -> {
+                val port = if (writtenPort == 5060) 5061 else writtenPort
+                "sips:$host:$port;transport=tls"
+            }
+            "TCP" ->
+                if (writtenPort != 5060) "sip:$host:$writtenPort;transport=tcp"
+                else "sip:$host;transport=tcp"
+            else ->
+                if (writtenPort != 5060) "sip:$host:$writtenPort" else "sip:$host"
         }
-        return if (port != 5060) "sip:$host:$port$suffix" else "sip:$host$suffix"
     }
 
     /** Human-readable reason the row cannot be registered, or null if usable. */

@@ -154,7 +154,7 @@ class SipAccountDelegate(
 
                         // Resolve saved contact name from in-memory index
                         val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
-                        val matchedContact = resolver.resolve(remoteUri) ?: resolver.resolve(remoteContact)
+                        val matchedContact = resolver.resolveWithFallback(remoteUri) ?: resolver.resolveWithFallback(remoteContact)
                         val identity = app.netlify.ringiva.data.SipUriUtils.buildIdentity(
                             rawName = remoteContact,
                             rawNumberOrUri = remoteUri,
@@ -171,12 +171,36 @@ class SipAccountDelegate(
                         // Missed). rejectCalls=true = 486 Busy Here.
                         // Blocked numbers always win over DND.
                         val dndConfig = try {
-                            RingivaPreferences(appContext).dndConfig.value
+                            RingivaPreferences.getInstance(appContext).dndConfig.value
                         } catch (_: Throwable) {
                             null
                         }
+                        // FIX (1.1.25, R-04): no call-waiting guard
+                        // existed — a second INVITE rang over a live
+                        // call and answering orphaned call #1 with the
+                        // mic live and no UI. Ringiva has one call UI,
+                        // so while any session is live the new call is
+                        // answered 486 Busy Here and recorded Missed.
+                        if (CallBusyPolicy.shouldBusyRejectIncoming(
+                                activeCallId = SipEngine.activeCall.value?.callId,
+                                incomingCallId = SipEngine.incomingCall.value?.callId,
+                                newCallId = callId.toString()
+                            )
+                        ) {
+                            log("Incoming call $callId while another call is live: answering 486 Busy Here", false)
+                            try {
+                                val busyPrm = CallOpParam().apply {
+                                    statusCode = pjsip_status_code.PJSIP_SC_BUSY_HERE
+                                }
+                                call.hangup(busyPrm)
+                            } catch (e: Throwable) {
+                                log("Failed to answer 486 Busy Here: ${e.message}", true)
+                            }
+                            insertBlockedCallRecord(identity, remoteUri, "Busy")
+                            return@runOnPjsipThread
+                        }
                         val blockReason = resolveBlockReason(remoteUri, remoteContact, matchedContact, dndConfig)
-                        val dndSilenced = isDndSilenced(dndConfig, matchedContact)
+                        val dndSilenced = isDndSilenced(dndConfig, matchedContact, remoteUri, remoteContact)
                         if (blockReason != null) {
                             log("Incoming call from $remoteUri rejected ($blockReason): answering 486 Busy Here", false)
                             try {
@@ -217,8 +241,8 @@ class SipAccountDelegate(
                                 jitterMs = null,
                                 rttMs = null,
                                 rtpStatus = "180 Ringing (Incoming Alert)",
-                                networkType = "Wi-Fi",
-                                audioRoute = "Earpiece"
+                                networkType = "Unknown",
+                                audioRoute = "Unknown"
                             )
                         )
 
@@ -294,7 +318,7 @@ class SipAccountDelegate(
         if (isBlockedCaller(remoteUri, remoteContact)) return "Blocked"
         if (isDndActive(dndConfig)) {
             // DND allow-favourites exception: a favourite contact still rings.
-            if (dndConfig?.allowFavorites == true && matchedContact?.isFavorite == true) return null
+            if (dndConfig?.allowFavorites == true && (matchedContact?.isFavorite == true || isFavoriteCaller(remoteUri, remoteContact))) return null
             if (dndConfig?.rejectCalls == true) return "DND"
             // Silence mode: let the call through silenced.
             return null
@@ -314,11 +338,13 @@ class SipAccountDelegate(
      */
     private fun isDndSilenced(
         dndConfig: DndConfig?,
-        matchedContact: ContactEntity?
+        matchedContact: ContactEntity?,
+        remoteUri: String = "",
+        remoteContact: String = ""
     ): Boolean {
         if (!isDndActive(dndConfig)) return false
         if (dndConfig?.rejectCalls == true) return false
-        if (dndConfig?.allowFavorites == true && matchedContact?.isFavorite == true) return false
+        if (dndConfig?.allowFavorites == true && (matchedContact?.isFavorite == true || isFavoriteCaller(remoteUri, remoteContact))) return false
         return true
     }
 
@@ -330,6 +356,11 @@ class SipAccountDelegate(
      * never drop legitimate calls. This runs on the PJSIP thread, so
      * the wait is bounded (2 s) and never indefinite.
      */
+    private fun isFavoriteCaller(remoteUri: String, remoteContact: String): Boolean = try {
+        val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
+        resolver.isFavoriteCaller(remoteUri) || resolver.isFavoriteCaller(remoteContact)
+    } catch (_: Throwable) { false }
+
     private fun isBlockedCaller(remoteUri: String, remoteContact: String): Boolean {
         val blocked = try {
             runBlocking {
@@ -343,43 +374,13 @@ class SipAccountDelegate(
         } ?: return false
         if (blocked.isEmpty()) return false
 
-        val remoteUser = app.netlify.ringiva.data.SipUriUtils.extractUserOrNumber(remoteUri)
-            .ifBlank { app.netlify.ringiva.data.SipUriUtils.extractUserOrNumber(remoteContact) }
-        val remoteDigits = app.netlify.ringiva.data.SipUriUtils.normalizePhoneNumber(remoteUser)
-        val remoteLower = remoteUri.lowercase()
-        val userLower = remoteUser.lowercase()
-
-        return blocked.any { entry ->
-            val pattern = entry.pattern.trim()
-            if (pattern.isEmpty()) return@any false
-            when (entry.blockType) {
-                "Prefix" -> {
-                    val prefixDigits = app.netlify.ringiva.data.SipUriUtils.normalizePhoneNumber(pattern)
-                    if (prefixDigits.isNotEmpty() && remoteDigits.isNotEmpty()) {
-                        remoteDigits.startsWith(prefixDigits)
-                    } else {
-                        userLower.startsWith(pattern.lowercase())
-                    }
-                }
-                "SipUri" -> {
-                    val cleanPattern = pattern
-                        .removePrefix("sip:").removePrefix("sips:").lowercase()
-                    userLower == cleanPattern ||
-                        remoteLower.removePrefix("sip:").removePrefix("sips:")
-                            .substringBefore(";") == cleanPattern
-                }
-                "Anonymous" -> remoteUser.isBlank() ||
-                    remoteUser.equals("anonymous", ignoreCase = true) ||
-                    remoteUser.equals("unknown", ignoreCase = true) ||
-                    remoteUser.equals("withheld", ignoreCase = true) ||
-                    remoteUser.equals("private", ignoreCase = true)
-                else -> { // "Number" and any unknown type: exact match
-                    (remoteDigits.isNotEmpty() &&
-                        remoteDigits == app.netlify.ringiva.data.SipUriUtils.normalizePhoneNumber(pattern)) ||
-                        userLower == pattern.lowercase()
-                }
-            }
-        }
+        // FIX (1.1.25, M-05): canonical matching — +91/91/0/bare
+        // presentations of the same number all match; prefix rules
+        // match across country-code presentation; short codes are
+        // guarded against false blocks.
+        return app.netlify.ringiva.data.BlockedMatcher.isBlocked(
+            blocked.map { it.pattern to it.blockType }, remoteUri, remoteContact
+        )
     }
 
     /**
@@ -420,13 +421,15 @@ class SipAccountDelegate(
             callerNumber = identity.displayNumber.ifBlank { identity.displayName },
             sipUri = remoteUri,
             accountName = accountEntity.accountName,
-            callType = "Rejected",
+            // A busy-rejected second call is a Missed call (the user
+            // never saw it ring); blocked/DND stay Rejected.
+            callType = if (reason == "Busy") "Missed" else "Rejected",
             timestamp = System.currentTimeMillis(),
             durationSeconds = 0,
-            sipResponse = if (reason == "Blocked") {
-                "486 Busy Here (Blocked number)"
-            } else {
-                "486 Busy Here (DND)"
+            sipResponse = when (reason) {
+                "Blocked" -> "486 Busy Here (Blocked number)"
+                "Busy" -> "486 Busy Here (another call in progress)"
+                else -> "486 Busy Here (DND)"
             }
         )
         CoroutineScope(Dispatchers.IO).launch {

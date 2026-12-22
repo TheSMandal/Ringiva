@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.24-22c55e.svg" alt="Version 1.1.24" />
+  <img src="https://img.shields.io/badge/version-1.1.25-22c55e.svg" alt="Version 1.1.25" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,23 +29,9 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.25](#whats-new-in-1125)
 - [What's new in 1.1.24](#whats-new-in-1124)
 - [What's new in 1.1.23](#whats-new-in-1123)
-- [What's new in 1.1.22](#whats-new-in-1122)
-- [What's new in 1.1.21](#whats-new-in-1121)
-- [What's new in 1.1.20](#whats-new-in-1120)
-- [What's new in 1.1.19](#whats-new-in-1119)
-- [What's new in 1.1.18](#whats-new-in-1118)
-- [What's new in 1.1.17](#whats-new-in-1117)
-- [What's new in 1.1.16](#whats-new-in-1116)
-- [What's new in 1.1.15](#whats-new-in-1115)
-- [What's new in 1.1.14](#whats-new-in-1114)
-- [What's new in 1.1.13](#whats-new-in-1113)
-- [What's new in 1.1.12](#whats-new-in-1112)
-- [What's new in 1.1.11](#whats-new-in-1111)
-- [What's new in 1.1.10](#whats-new-in-1110)
-- [What's new in 1.1.9](#whats-new-in-119)
-- [What's new in 1.1.8](#whats-new-in-118)
 - [Features](#features)
 - [Installation](#installation)
 - [Setup guide](#setup-guide)
@@ -68,6 +54,45 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.25
+
+A full-app audit round: every screen, button and setting was checked
+for fake controls, dead settings and upside-down logic, and the
+findings were fixed in one build. The design is unchanged.
+
+- **Calls that cannot get stuck.** A second incoming call while you
+  are busy now gets a busy response and a Missed record instead of
+  orphaning the live call; network switches mid-call re-negotiate
+  audio instead of leaving one-way sound; registration no longer
+  flaps when other networks come and go.
+- **Privacy fixes.** Call recording no longer captures your voice
+  while you are muted or on hold; lock-screen notifications no
+  longer show the caller's name or number; release logs no longer
+  carry phone numbers; backups no longer restore a half-working
+  state on a new phone.
+- **No more fake controls.** Diagnostics now report real results,
+  dead switches (SIP URI display, auto-record promise, placeholder
+  codec toggles) were removed or wired for real, contacts select
+  mode actually acts on the selection, blocked prefix/anonymous
+  rules can be created, and the dial-pad preview now matches the
+  real keypad.
+- **Settings that do what they say.** Account advanced settings
+  (registration expiry, keep-alive, display name, user agent),
+  DND schedule (now reachable, and DND + Silent no longer rings),
+  background-service OFF is honoured, and the updater's Cancel
+  really cancels the download.
+- **Data safety.** Contacts sync no longer resurrects deleted
+  contacts or creates duplicates; the database migrates properly
+  instead of risking a wipe; destructive actions ask first;
+  password storage failures are shown instead of silently weakening
+  security.
+- **Engine honesty.** TLS verifies certificates and never silently
+  downgrades; ICE/TURN work when you configure them; hold, DTMF,
+  routing state and transfer report what actually happened.
+
+Installs over v1.1.24 without uninstall; accounts, contacts,
+favourites, blocked numbers, history and recordings carry over.
 
 ## What's new in 1.1.24
 
@@ -110,290 +135,6 @@ registration, calling, audio and call history on your phone.
   and a busy engine reports an honest status instead of a stale one.
   No UI changes. Installs over v1.1.22 without uninstall.
 
-## What's new in 1.1.22
-
-- **Incoming calls now survive the phone sitting idle in a pocket.**
-  The SIP registration used to lapse while the phone idled and nothing
-  repaired it — not even opening the app; only placing an outgoing call
-  brought incoming calls back. Now the app re-registers on every
-  foreground, and a recurring heartbeat re-registers every 15 minutes
-  and re-arms the watchdog, so a second or tenth idle kill is revived
-  just like the first. The account badge also stops showing a stale
-  "Registered": it shows "Registering" until the server answers.
-  No new permissions, no UI changes. Installs over v1.1.21 without
-  uninstall.
-
-## What's new in 1.1.21
-
-- **About section email updated** — the contact email shown in
-  Settings → About is now hello.ringiva@gmail.com.
-- **App icon is now properly round** — the header logo and the
-  launcher icon are a clean green circle, as they should be. Installs
-  over v1.1.20 without uninstall.
-
-## What's new in 1.1.20
-
-- **Incoming calls now arrive when the app is closed or swiped away**
-  — closing the app used to kill the whole calling stack with it, so a
-  call from another phone never rang until the app was opened again.
-  The background call service now restarts itself when the app is
-  swiped away, and a watchdog wakes the app again shortly after if the
-  phone stopped it anyway, so the account stays registered and
-  incoming calls keep arriving. On phones that kill background apps
-  aggressively (Vivo, Xiaomi, Oppo and similar), also set Ringiva's
-  battery use to Unrestricted, turn Autostart on, and lock Ringiva in
-  the recents screen — see Settings → Reliable Incoming Calls for the
-  exact steps for your phone. Installs over v1.1.19 without uninstall.
-
-## What's new in 1.1.19
-
-- **A partial number no longer shows a contact's name** — typing only a
-  few digits (e.g. "9775") used to show the contact saved under the full
-  number as if you were calling them, and the call screen
-  showed that name with the short number. A contact's name now appears
-  only when the dialled digits exactly match the saved number. The live
-  search still suggests matches, but tapping one fills the full number
-  into the dial field first — the call always dials exactly what the
-  field shows. Old history rows that stored the wrong name this way are
-  repaired once, automatically.
-- **A saved account registers immediately and stays registered** — saving
-  an account used to only write it to the list; the live connection kept
-  running the old settings until the app restarted, so the badge could
-  say "Registered" while calls ended at once. Saving now registers the
-  account in the live engine at once, and the badge shows "Registering"
-  until the server answers. Account settings also gain a "Stay
-  registered" switch (on by default): while it is on, the account stays
-  registered automatically — app open or not, foreground or background,
-  across reboots and network changes. Turning it off unregisters the
-  account and stops automatic registration.
-- **Notifications can be switched off one by one** — Settings now has a
-  Notifications section with a separate switch for each notification
-  the app shows: incoming call, active call, silenced (DND) calls, and
-  the background service. All are on by default, exactly as before.
-  The full-screen incoming call still arrives with every switch off.
-  Installs over v1.1.18 without uninstall.
-
-## What's new in 1.1.18
-
-- **The top "RECORDING" pill on the call screen is gone** — recording is
-  now shown only where it is used: a live recording timer (mm:ss) under
-  the "Stop Rec" button, ticking every second while recording runs, and
-  hidden when recording is off. Nothing else on the call screen changed.
-- **In-app updates** — on every launch the app checks GitHub for a newer
-  release and shows a small popup with the new version and a short
-  changelog, with Update and Cancel. Update downloads the new version
-  and opens the system installer; Cancel only dismisses that showing,
-  and the popup returns on the next launch until the app is updated.
-  The popup follows the app's theme (dark in dark mode, light in light
-  mode). Settings also has a "Check for updates" entry that runs the
-  same check on demand — it shows the same popup when a newer version
-  exists, or a brief "You're on the latest version" message when the
-  app is already up to date. Installs over v1.1.17 without uninstall.
-
-## What's new in 1.1.17
-
-- **Registration can no longer silently go to a stale server** — a saved
-  account could hold two different server addresses (domain vs server),
-  and registration used one while the test showed the other, so a working
-  server looked dead with a timeout. Registration, the registration test
-  and outgoing calls now all use one single registrar address, saved
-  accounts are checked and repaired when the app starts and when they are
-  saved, and the test dialog shows the real registrar address it tested.
-- **A stored password that cannot be read no longer kills the account** —
-  the old account stays registered until the new password is proven good,
-  and the account is shown as "Needs Attention" with the reason instead
-  of a bare failure.
-- **Outbound Proxy is now visible** — an optional field in the account's
-  Advanced section, so a proxy can no longer steer calls invisibly.
-- **SIP signalling no longer uses STUN** (same as DialDuo) and each
-  account is pinned to its own transport, so replies from a private
-  provider server find their way back. Installs over v1.1.16 without
-  uninstall.
-
-## What's new in 1.1.16
-
-- **The automatic "Paste" pill on the Dial screen is gone** — whenever
-  the clipboard held a number, a "Paste \<number\>" pill used to appear
-  above the keypad every time the app opened. Nothing is pasted or read
-  automatically any more. Paste still works by hand: long-press the
-  number field (even when it is empty) and tap Paste — Copy is in the
-  same menu. Installs over v1.1.15 without uninstall.
-
-## What's new in 1.1.15
-
-- **Call recording no longer crashes the app** — tapping Record during
-  a call used to exit the app with no message: the recorder was created
-  on the main thread, which PJSIP rejects. Recording now runs on
-  PJSIP's own thread, so Record starts and stops cleanly and the
-  recording is saved with both sides audible.
-- **Network Diagnostics now shows real values** — the STUN & DNS probe
-  runs by itself when the screen opens (no need to tap the button), the
-  STUN test uses your account's configured server with a public
-  fallback, and the DNS lookup checks your SIP account's real server
-  instead of the old sample domain. When a check genuinely fails, the
-  screen now says why instead of showing "Unavailable". Installs over
-  v1.1.14 without uninstall.
-
-## What's new in 1.1.14
-
-- **Telecom Phone Account now really fixes itself** — the Reliable
-  Incoming Calls screen used to show "Registration failed: Neither user
-  … has android.permission.READ_PHONE_NUMBERS" forever, because the
-  app never declared that permission and the Fix button just retried
-  the same failing call. The permission is now declared, and Fix asks
-  for it first: tap Fix, allow the Phone permission, and the row turns
-  Ready. If you deny it, the screen tells you to allow the Phone
-  permission in Settings, and the next Fix tap opens the app's
-  Settings page.
-- **The "Matched Contact" line above the typed number is gone** —
-  typing a number no longer shows the single matched contact name
-  above the big dialled digits. The typed number, the "Save as
-  Contact" button (when no contact matches) and the live-search match
-  list above the keypad are unchanged. Installs over v1.1.13 without
-  uninstall.
-
-## What's new in 1.1.13
-
-- **Ringiva — the app has a new name** — VoiPhone is now **Ringiva**,
-  everywhere: the launcher name, the header, About, Settings, notifications,
-  and the code. The new package name is `app.netlify.ringiva`, so this is a
-  **new app** on your phone, not an update: **uninstall VoiPhone first**,
-  then install Ringiva. Your accounts, contacts and call history do **not**
-  carry over — add your SIP account again after installing. Everything else
-  works exactly as in v1.1.12 (dial-pad live search, T9, green highlight,
-  tap a match to call). The green V logo stays for now, until the new
-  Ringiva logo is picked.
-
-## What's new in 1.1.12
-
-- **Dial-pad live search, like Vivo** — typing digits on the dial pad
-  now shows matching contacts and recent calls ABOVE the keypad, live
-  as you type (typing "80012" finds 8001274049, 180012009011 and
-  +918001228794 — matches anywhere inside the number). It also matches
-  contact names by T9 (2=ABC, 3=DEF … 9=WXYZ), and the matched digits
-  or letters are highlighted in green. Tapping a match calls that
-  number directly, without typing the full number — just like Vivo.
-  Clearing the field brings the normal recents back. Nothing else in
-  the dialer changed.
-
-## What's new in 1.1.11
-
-- **Recents text slightly smaller** — v1.1.10 made the Recents number/name
-  20sp, which turned out a touch too big on the phone. It is now 17sp —
-  still clearly bigger than the old 14sp, just not as large as 20sp. The
-  second line and the time go with it (14sp → 13sp). The direction arrow
-  (20sp), the All/Missed toggle, the "West Bengal, India" state line and
-  the Contacts sizes are unchanged. Both the dial-tab recents and the
-  full Recents screen are updated.
-
-## What's new in 1.1.10
-
-- **Backspace now really renders at full size** — the dial-pad backspace
-  tag was drawn at ~11×7dp instead of the designed 30×19dp (the drawing
-  code shrank the path twice). It now renders at the full 30×19dp, so it
-  looks as big as Vivo's. White outline in dark mode, black outline in
-  light mode.
-- **Ringtones now play in the preview** — tapping Play in Settings →
-  Ringtone used to fail silently: the old player swallowed every error,
-  so a failure was invisible. Playback is now a robust player that
-  reports the real problem: if the ring volume is off or the phone is
-  in silent mode it says so and tells you to raise the ring volume; a
-  broken file falls back to the phone's default ring on an incoming
-  call. The four built-in tones, the phone's own ringtones and custom
-  files all play; Silent stays silent.
-- **Back goes to the previous page** — system Back (and the back gesture)
-  used to jump straight to Dial from any screen. The app now keeps a
-  real back stack: Back from Ringtone returns to Settings, from Studio
-  to Settings, from Add Account to Accounts, from the Contacts tab to
-  Dial — and Back on Dial exits the app as before. During a call, Back
-  never dismisses the call screen; on the in-call Contacts overlay it
-  returns to the call.
-- **No design name on real call screens** — the incoming screen used to
-  print the selected call-screen design's name ("iPhone · iOS", "Vivo ·
-  Android" …) under the caller. Real call screens never show a design
-  name now, for any of the 20 designs. The name still shows in the
-  Call Screen Studio list, where designs are picked.
-- **Unsaved caller shows only the +91 number, once** — when the provider
-  sends the raw digits as the caller's display name, Ringiva used to
-  show them as the name ("919775663225") with the formatted number
-  ("+91 97756 63225") as a second line. A name that IS the number — in
-  any format — is now rejected everywhere, so an unsaved caller shows
-  only "+91 97756 63225", once, with no second line. A real name sent
-  by the provider still shows.
-- **End Call button is compact** — on the iPhone, Google, OnePlus and
-  Xiaomi call screens the red End Call pill used to stretch across the
-  whole screen. It is now a compact centred pill (~240dp wide), with
-  the height unchanged at 56dp. The other 16 circle designs are
-  untouched.
-- **Recents match Vivo's size — and show the caller's state** — the
-  Recents rows were too small: the number/name is now 20sp (was 14sp),
-  the incoming/outgoing/missed arrow is bigger, the call time is
-  14sp (was 11sp), and the All/Missed toggle text is 15.5sp in a
-  larger pill. Under an unsaved number, the second line now shows
-  which state the call came from — e.g. "West Bengal, India" for
-  +91 97756 63225 — from the number's series, like Vivo's dialler.
-  The state shows only when the series is known for certain; unknown
-  series show no second line (never guessed). Saved callers still
-  show name + number. Both the dial-tab recents and the full Recents
-  screen are updated.
-- **Contacts title and search box are bigger** — "Contacts" is now
-  27sp (was 22sp) and the search pill is 48dp tall (was 31dp) with a
-  larger icon and 16sp text, matching Vivo's size. The contact rows
-  themselves are unchanged.
-
-## What's new in 1.1.9
-
-- **Ringtone** — choose the sound for incoming calls in Settings → Ringtone:
-  four tones built into the app, any sound from your phone's own ringtone
-  list (system picker), or your own audio file as a custom ringtone — plus
-  the phone's default ringtone and Silent. The chosen sound really plays
-  when a call comes in.
-- **Incoming caller name fixed** — an incoming call from an unsaved number
-  used to show the raw address (`<sip:9197…@10.22.254.2:5060>`) as the name.
-  Now it shows only the mobile number with +91; a saved number shows the
-  saved name + the number. The same fix covers the Recents list, the
-  call-detail dialog, the dial-tab recents, the recordings list, the
-  active/outgoing screen and the lock-screen notification — a raw SIP
-  address is never shown as a name anywhere. If your provider sends the
-  caller's name in the call (P-Asserted-Identity / Remote-Party-ID, the
-  CNAP name), Ringiva shows it; saved name first, then the network name,
-  then the number. Alliance currently sends no name, so unsaved callers
-  show the number.
-- **Favourites start empty** — contacts starred in the phone's own Contacts
-  app no longer become Ringiva favourites by themselves, and the same
-  person with the number written two ways no longer appears twice.
-  Favourites now hold only what you star inside Ringiva. One-time
-  cleanup on this update clears the old auto-added favourites.
-- **Telecom account Fix now works** — the Reliable Incoming Calls screen
-  shows the real state: if the calling account is switched off in system
-  settings, Fix takes you to the exact system screen to switch it on;
-  if registration failed, it says why. The account is also re-registered
-  whenever the app comes to the foreground and after SIP registers.
-- **Call Screen Studio applies at once** — tapping a design now applies it
-  immediately (no Apply step, no lost choice when you go back). The 20
-  design previews now show each design's real answer gesture, and the
-  incoming screen shows the selected design's name, so designs are easy
-  to tell apart.
-- **Do Not Disturb works like the phone's** — DND now silences instead of
-  rejecting: with "Directly Reject" off (default), calls arrive silently
-  — no ring, no vibration, no pop-up, no screen wake — just a quiet
-  notification you can answer from; unanswered calls show as Missed.
-  Favourites still ring when allowed. Turn "Directly Reject" on and the
-  caller hears busy, as before. Blocked numbers are always rejected.
-- **Backspace verified** — the dial-pad backspace was checked against the
-  approved Vivo design in both modes: white outline tag + X in dark mode,
-  black outline in light mode. No change was needed.
-
-## What's new in 1.1.8
-
-- **Call Screen Studio** — 20 call-screen designs from the world's biggest phone
-  brands (see below). Pick one in Settings → Call Screen Studio, customise it
-  (background, accent colour, avatar style, caller-name size), and every incoming,
-  outgoing and active call uses your design.
-- **Engine update** — real echo cancellation (the other party no longer hears their
-  own voice back), calls survive a Wi-Fi → mobile-data switch, and more reliable
-  DTMF (keypad tones) for IVR menus.
-
 ## Features
 
 ### At a glance
@@ -403,7 +144,7 @@ registration, calling, audio and call history on your phone.
 | Calling | SIP registration, direct dialling, full-screen incoming calls, 6 in-call buttons, call recording, call history, incoming-call ringtone (built-in, phone or custom) |
 | Dialler | Recents above a stable keypad, customizable dial pad, copy & paste, favourites & speed dial |
 | Call Screen Studio | 20 brand designs that apply instantly on tap, background / accent / avatar / name-size customisation |
-| Accounts & network | Multiple SIP accounts, STUN / TURN / ICE, Opus & G.711 codecs, echo cancellation |
+| Accounts & network | Multiple SIP accounts, STUN / TURN / ICE, G.722 & G.711 codecs, echo cancellation |
 | Privacy & reliability | Blocked numbers, Do Not Disturb (phone-like silence — no ring, no pop-up, Missed if unanswered), reliable background incoming calls, diagnostics |
 
 ### Calling
@@ -459,9 +200,8 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
   registration and re-register from the app.
 - **NAT traversal** — STUN, TURN and ICE support, DNS resolution and network
   monitoring, with SIP and network diagnostics screens.
-- **Codecs** — Opus, G.722, PCMU (G.711u) and PCMA (G.711a), with codec priority
-  settings and audio quality controls (echo cancellation, noise suppression,
-  automatic gain control).
+- **Codecs** — G.722, PCMA (G.711a), PCMU (G.711u), iLBC and GSM, with codec
+  priority settings and route-aware echo cancellation.
 - **Country & international dialling** — default country (India +91) and number
   prefix normalisation.
 
@@ -488,16 +228,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.24`).
+2. Open the latest release (for example `v1.1.25`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.24-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.24-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.24-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.24-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.24-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.25-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.25-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.25-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.25-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.25-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -595,11 +335,15 @@ it over the old one — your accounts, contacts and history stay as they are.
 ## Build from source
 
 ```bash
-# JDK 11 or newer, Android SDK with API 36
+# JDK 17, Android SDK with API 36
 ./gradlew assembleRelease
 ```
 
-The release APK is built at `app/build/outputs/apk/release/app-release.apk`.
+This builds five signed APKs in `app/build/outputs/apk/release/` —
+one per CPU (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`,
+`app-x86-release.apk`, `app-x86_64-release.apk`) plus
+`app-universal-release.apk`. Unit tests run with
+`./gradlew testDebugUnitTest`.
 
 Release signing reads its keystore from environment variables (see
 `app/build.gradle.kts`):
@@ -608,15 +352,17 @@ Release signing reads its keystore from environment variables (see
 |---|---|
 | `KEYSTORE_PATH` | Path to the release keystore (`.jks`) |
 | `STORE_PASSWORD` | Keystore password |
-| `KEY_PASSWORD` | Key password (key alias `upload`) |
+| `KEY_ALIAS` | Key alias (defaults to `upload`) |
+| `KEY_PASSWORD` | Key password |
 
-Never commit a keystore or a password. The repository's `.gitignore` already
-excludes `*.jks` and `local.properties`.
+Never commit a keystore or a password. The repository's `.gitignore`
+excludes keystores (`*.jks`, `*.keystore`, `*.p12`, `*.pfx`), `.env*`
+and `local.properties`.
 
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.24 (`versionCode` 26)
+- **Version:** 1.1.25 (`versionCode` 27)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

@@ -1,5 +1,7 @@
 package app.netlify.ringiva.sip
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import org.pjsip.pjsua2.*
 
@@ -20,8 +22,10 @@ object SipAudioController {
     const val DEFAULT_RX_VOLUME = 4.2f
 
     /** DTMF digits keyed while the call media was not yet ACTIVE (CALLING/EARLY or
-     *  re-INVITE unhold), flushed by [flushPendingDtmf] once the audio path is up. */
-    private val pendingDtmfChars = java.util.Collections.synchronizedList(mutableListOf<Char>())
+     *  re-INVITE unhold), flushed by [flushPendingDtmf] once the audio path is up.
+     *  FIX (1.1.25, M-21): tagged by callId (see DtmfBuffer) so digits
+     *  can never leak into the next call. */
+    private val pendingDtmf = DtmfBuffer()
 
     /**
      * Maps the app's 0..6 volume-bar scale to PJSIP's conference-bridge level,
@@ -30,43 +34,19 @@ object SipAudioController {
      */
     fun callVolumeToPjsipLevel(factor: Float): Float = (factor / 3f).coerceIn(0f, 2f)
 
-    /** Listening (RX) volume for the active call, via the conference bridge. */
-    fun setCallVolume(factor: Float) {
-        SipEngine.runOnPjsipThread {
-            SipEngine.registerCurrentThreadEx()
-            val level = callVolumeToPjsipLevel(factor)
-            SipEngine.activeCall.value?.let { session ->
-                val callIdInt = session.callId.toIntOrNull() ?: return@let
-                SipEngine.callMap[callIdInt]?.let { call ->
-                    try {
-                        val ci = call.info
-                        for (i in 0 until ci.media.size.toInt()) {
-                            val mi = ci.media.get(i)
-                            if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
-                                mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
-                                // FIX (1.1.23, DialDuo 9788df8): typecastFromMedia
-                                // is a SWIG platform type and can return null;
-                                // a null here used to abort the whole block.
-                                val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
-                                // Call-port directions (FIX 1.1.24, PJSUA2
-                                // docs): adjustTxLevel = remote voice into
-                                // the bridge = what we hear (listening);
-                                // adjustRxLevel = mic to remote. The old
-                                // mapping was swapped — see
-                                // CallAudioLevelPolicy.
-                                aud?.adjustTxLevel(CallAudioLevelPolicy.remoteToUsLevel(level))
-                            }
-                        }
-                        SipLogger.log(TAG, "Call volume (listening) set to factor $factor (bridge level $level)")
-                    } catch (e: Throwable) {
-                        SipLogger.log(TAG, "setCallVolume failed: ${e.message}", true)
-                    }
-                }
-            }
-        }
-    }
+    // FIX (1.1.25, m-09): setCallVolume deleted — zero callers in the
+    // whole tree (grep-verified); the hardware rocker on
+    // STREAM_VOICE_CALL is the listening-volume path, and the bridge
+    // listening level is the fixed DEFAULT_RX_VOLUME applied at
+    // media activation. Dead code claiming a user volume control
+    // that nothing could reach.
 
     fun setMute(muted: Boolean) {
+        // Absolute set (R-02/M-19): the session flag is the truth
+        // even before media is ACTIVE — onCallMediaState applies the
+        // level from it at activation, so a mute tapped while ringing
+        // (or from the system/BT UI) is honoured, never lost.
+        SipEngine.updateActiveCallSession { it.copy(isMuted = muted) }
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
             SipEngine.activeCall.value?.let { session ->
@@ -78,7 +58,7 @@ object SipAudioController {
                             val mi = ci.media.get(i)
                             if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                                 mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
-                                // Null-safe typecast (see setCallVolume).
+                                // Null-safe typecast (SWIG platform type).
                                 val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
                                 // Mute silences mic -> remote ONLY (FIX
                                 // 1.1.24): on the call port that direction
@@ -92,6 +72,9 @@ object SipAudioController {
                             }
                         }
                         SipEngine.updateActiveCallSession { it.copy(isMuted = muted) }
+                        // R-03: muted speech must stop feeding the
+                        // recorder in the same moment.
+                        RecordingManager.refreshCaptureGate()
                         SipLogger.log(TAG, "Mute set to $muted for call $callIdInt")
                     } catch (e: Throwable) {
                         SipLogger.log(TAG, "setMute failed: ${e.message}", true)
@@ -110,22 +93,30 @@ object SipAudioController {
         if (digits.isBlank()) return
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
-            // FIX (1.1.23, DialDuo 64434ec): no endpoint, no DTMF; and
-            // the send runs under pjsipLock so it cannot race a media
-            // bridge rebuild (onCallMediaState / reconnect).
             if (SipEngine.endpoint == null) return@runOnPjsipThread
             SipEngine.activeCall.value?.let { session ->
                 val callIdInt = session.callId.toIntOrNull() ?: return@let
                 SipEngine.callMap[callIdInt]?.let { call ->
                     synchronized(SipEngine.pjsipLock) {
-                        // Per-digit delivery with fallback + buffering: a digit
-                        // pressed before the media is ACTIVE used to be lost
-                        // (dialDtmf threw and the digit was dropped). Now a
-                        // failed digit is buffered and flushed once the audio
-                        // path is up (see flushPendingDtmf).
+                        // FIX (1.1.25, M-21): validate every digit,
+                        // and BUFFER while the media is not ACTIVE —
+                        // the old code fell back to SIP INFO into an
+                        // early dialog on any dialDtmf failure, the
+                        // exact retransmission trap its own comment
+                        // warns about. INFO is now only the fallback
+                        // when media is ACTIVE but telephone-event is
+                        // unavailable (see trySendDtmf).
+                        val mediaActive = isCallMediaActive(call)
                         for (digit in digits) {
-                            if (!trySendDtmf(call, digit)) {
-                                pendingDtmfChars.add(digit)
+                            if (!DtmfPolicy.isValidDigit(digit)) {
+                                SipLogger.log(TAG, "dialDtmf: ignoring invalid digit '$digit'", true)
+                                continue
+                            }
+                            if (!mediaActive) {
+                                pendingDtmf.offer(callIdInt, digit)
+                                SipLogger.log(TAG, "dialDtmf: buffering '$digit' until media is ACTIVE", false)
+                            } else if (!trySendDtmf(call, digit)) {
+                                pendingDtmf.offer(callIdInt, digit)
                                 SipLogger.log(TAG, "dialDtmf: buffering '$digit' (send failed, will retry)", false)
                             }
                         }
@@ -205,23 +196,20 @@ object SipAudioController {
     fun flushPendingDtmf() {
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
-            // Endpoint guard + pjsipLock, same as dialDtmf (FIX 1.1.23).
-            // Callers inside pjsipLock post here asynchronously, and
-            // synchronized is re-entrant, so this cannot deadlock.
             if (SipEngine.endpoint == null) return@runOnPjsipThread
             SipEngine.activeCall.value?.let { session ->
-                SipEngine.callMap[session.callId.toIntOrNull() ?: return@let]?.let { call ->
+                val callIdInt = session.callId.toIntOrNull() ?: return@let
+                SipEngine.callMap[callIdInt]?.let { call ->
                     synchronized(SipEngine.pjsipLock) {
                         if (!isCallMediaActive(call)) return@let
-                        if (pendingDtmfChars.isEmpty()) return@let
-                        // synchronizedList requires manual synchronisation
-                        // during iteration (fail-fast iterator).
-                        synchronized(pendingDtmfChars) {
-                            SipLogger.log(TAG, "flushPendingDtmf: sending buffered digits ${pendingDtmfChars.joinToString("")}", false)
-                            val iterator = pendingDtmfChars.iterator()
-                            while (iterator.hasNext()) {
-                                val d = iterator.next()
-                                if (trySendDtmf(call, d)) iterator.remove()
+                        // Only this call's digits, in keyed order;
+                        // stop at the first failure so the rest stay
+                        // buffered for the next flush (M-21).
+                        for (digit in pendingDtmf.snapshot(callIdInt)) {
+                            if (trySendDtmf(call, digit)) {
+                                pendingDtmf.removeFirst(callIdInt, digit)
+                            } else {
+                                break
                             }
                         }
                     }
@@ -230,12 +218,26 @@ object SipAudioController {
         }
     }
 
-    /** Drops any buffered DTMF digits (call ended / new call about to start). */
-    fun clearPendingDtmf() {
-        pendingDtmfChars.clear()
+    /** Drops buffered DTMF digits: [callId]'s when given (that call
+     *  ended), otherwise all (a new call is about to start). M-21. */
+    fun clearPendingDtmf(callId: Int? = null) {
+        pendingDtmf.clear(callId)
     }
 
+    /**
+     * Absolute hold set (FIX 1.1.25, M-20): [hold] is the desired
+     * state, never a toggle, so Telecom onHold/onUnhold and the
+     * in-app button can never invert each other. The session flag is
+     * optimistic; the real media state reconciles it
+     * (onCallMediaState + the delayed check below), so a re-INVITE
+     * the server rejects returns the UI to the truth instead of
+     * claiming held forever. Unhold no longer rebuilds the bridge
+     * before the re-INVITE completes — onCallMediaState bridges when
+     * media is ACTIVE again, and the delayed reconcile rebuilds only
+     * if pjsua did not re-fire it.
+     */
     fun setHold(hold: Boolean) {
+        SipEngine.updateActiveCallSession { it.copy(isOnHold = hold) }
         SipEngine.runOnPjsipThread {
             SipEngine.registerCurrentThreadEx()
             SipEngine.activeCall.value?.let { session ->
@@ -248,22 +250,74 @@ object SipAudioController {
                         } else {
                             prm.opt.flag = pjsua_call_flag.PJSUA_CALL_UNHOLD.swigValue().toLong()
                             call.reinvite(prm)
-                            // pjsua does not always re-fire onCallMediaState
-                            // after the re-INVITE completes — re-establish
-                            // the audio bridge so the call does not go
-                            // silent after un-hold (DialDuo parity; final
-                            // reopen form, FIX 1.1.23).
-                            SipEngine.reopenAndBridgeCallAudio(callIdInt, "unhold")
                         }
                         SipEngine.updateActiveCallSession { it.copy(isOnHold = hold) }
+                        // R-03: held speech must not feed the recorder.
+                        RecordingManager.refreshCaptureGate()
                         SipLogger.log(TAG, "Hold set to $hold for call $callIdInt")
+                        scheduleHoldReconcile(callIdInt, hold)
                     } catch (e: Throwable) {
                         SipLogger.log(TAG, "setHold failed: ${e.message}", true)
                         // Revert the optimistic update, same as setMute.
                         SipEngine.updateActiveCallSession { it.copy(isOnHold = !hold) }
+                        RecordingManager.refreshCaptureGate()
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Delayed truth check after a hold/unhold re-INVITE: read the
+     * real media status and reconcile the session flag. On a
+     * confirmed unhold with ACTIVE media, rebuild the bridge (covers
+     * pjsua not re-firing onCallMediaState) — after completion, not
+     * before it.
+     */
+    private fun scheduleHoldReconcile(callIdInt: Int, desiredHold: Boolean) {
+        Handler(Looper.getMainLooper()).postDelayed({
+            SipEngine.runOnPjsipThread {
+                SipEngine.registerCurrentThreadEx()
+                val session = SipEngine.activeCall.value ?: return@runOnPjsipThread
+                if (session.callId.toIntOrNull() != callIdInt) return@runOnPjsipThread
+                val call = SipEngine.callMap[callIdInt] ?: return@runOnPjsipThread
+                val statusName = try {
+                    val ci = call.info
+                    var name: String? = null
+                    for (i in 0 until ci.media.size.toInt()) {
+                        val mi = ci.media.get(i)
+                        if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO) {
+                            name = when (mi.status) {
+                                pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE ->
+                                    "PJSUA_CALL_MEDIA_ACTIVE"
+                                pjsua_call_media_status.PJSUA_CALL_MEDIA_LOCAL_HOLD ->
+                                    "PJSUA_CALL_MEDIA_LOCAL_HOLD"
+                                pjsua_call_media_status.PJSUA_CALL_MEDIA_REMOTE_HOLD ->
+                                    "PJSUA_CALL_MEDIA_REMOTE_HOLD"
+                                else -> null
+                            }
+                            break
+                        }
+                    }
+                    name
+                } catch (_: Throwable) {
+                    null
+                }
+                val reconciled = HoldReconcilePolicy.reconciledHold(statusName, session.isOnHold)
+                if (reconciled != null && reconciled != session.isOnHold) {
+                    SipLogger.log(
+                        TAG,
+                        "Hold reconciled from media state: desired=$desiredHold " +
+                            "media=$statusName -> isOnHold=$reconciled",
+                        true
+                    )
+                    SipEngine.updateActiveCallSession { it.copy(isOnHold = reconciled) }
+                    RecordingManager.refreshCaptureGate()
+                }
+                if (!desiredHold && statusName == "PJSUA_CALL_MEDIA_ACTIVE") {
+                    SipEngine.reopenAndBridgeCallAudio(callIdInt, "unhold-reconcile")
+                }
+            }
+        }, 1500L)
     }
 }

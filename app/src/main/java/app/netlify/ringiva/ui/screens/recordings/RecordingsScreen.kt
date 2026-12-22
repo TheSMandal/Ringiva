@@ -3,6 +3,7 @@ package app.netlify.ringiva.ui.screens.recordings
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,9 @@ import app.netlify.ringiva.ui.viewmodel.RingivaViewModel
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import app.netlify.ringiva.ui.theme.SteelBorder
 
@@ -44,8 +48,21 @@ fun RecordingsScreen(
     val recordings by viewModel.recordings.collectAsState()
     val context = LocalContext.current
 
+    // Real pause/resume (M-36): the player is kept while paused, so
+    // Play resumes from the same position instead of restarting.
     var currentPlayingId by remember { mutableStateOf<Long?>(null) }
+    var isPaused by remember { mutableStateOf(false) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var recordingToDelete by remember { mutableStateOf<CallRecordingEntity?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun stopPlayer() {
+        try { mediaPlayer?.stop() } catch (_: Exception) {}
+        mediaPlayer?.release()
+        mediaPlayer = null
+        currentPlayingId = null
+        isPaused = false
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -89,7 +106,7 @@ fun RecordingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Record calls using the in-call Record button or enable automatic recording in Settings.",
+                            text = "Record a call with the Record button during a call. Recordings you make will appear here.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -101,62 +118,176 @@ fun RecordingsScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(recordings, key = { it.id }) { rec ->
-                        val isPlaying = currentPlayingId == rec.id
+                        val isCurrent = currentPlayingId == rec.id
                         RecordingCard(
                             recording = rec,
-                            isPlaying = isPlaying,
+                            isPlaying = isCurrent && !isPaused,
                             onPlayPause = {
-                                if (isPlaying) {
-                                    mediaPlayer?.stop()
-                                    mediaPlayer?.release()
-                                    mediaPlayer = null
-                                    currentPlayingId = null
-                                } else {
-                                    mediaPlayer?.release()
-                                    try {
-                                        val player = MediaPlayer().apply {
-                                            setDataSource(rec.filePath)
-                                            prepare()
-                                            start()
-                                            setOnCompletionListener {
-                                                currentPlayingId = null
+                                when {
+                                    isCurrent && !isPaused -> {
+                                        try {
+                                            mediaPlayer?.pause()
+                                            isPaused = true
+                                        } catch (_: Exception) {
+                                            stopPlayer()
+                                            Toast.makeText(
+                                                context,
+                                                "Could not pause this recording",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                    isCurrent && isPaused -> {
+                                        try {
+                                            mediaPlayer?.start()
+                                            isPaused = false
+                                        } catch (_: Exception) {
+                                            stopPlayer()
+                                            Toast.makeText(
+                                                context,
+                                                "Could not play this recording",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                    else -> {
+                                        stopPlayer()
+                                        if (!File(rec.filePath).exists()) {
+                                            Toast.makeText(
+                                                context,
+                                                "Recording file is missing",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            try {
+                                                val player = MediaPlayer().apply {
+                                                    setDataSource(rec.filePath)
+                                                    setOnCompletionListener {
+                                                        currentPlayingId = null
+                                                        isPaused = false
+                                                    }
+                                                    setOnErrorListener { _, _, _ ->
+                                                        stopPlayer()
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Could not play this recording",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                        true
+                                                    }
+                                                    prepare()
+                                                    start()
+                                                }
+                                                mediaPlayer = player
+                                                currentPlayingId = rec.id
+                                                isPaused = false
+                                            } catch (_: Exception) {
+                                                stopPlayer()
+                                                Toast.makeText(
+                                                    context,
+                                                    "Could not play this recording",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
                                             }
                                         }
-                                        mediaPlayer = player
-                                        currentPlayingId = rec.id
-                                    } catch (_: Exception) {}
-                                }
-                            },
-                            onDelete = {
-                                if (isPlaying) {
-                                    mediaPlayer?.stop()
-                                    mediaPlayer?.release()
-                                    mediaPlayer = null
-                                    currentPlayingId = null
-                                }
-                                viewModel.deleteRecording(rec)
-                            },
-                            onShare = {
-                                try {
-                                    val file = File(rec.filePath)
-                                    val uri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        file
-                                    )
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "audio/*"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Recording"))
-                                } catch (_: Exception) {}
+                                }
+                            },
+                            onDelete = { recordingToDelete = rec },
+                            onShare = {
+                                val file = File(rec.filePath)
+                                if (!file.exists()) {
+                                    Toast.makeText(
+                                        context,
+                                        "Recording file is missing",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    try {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "audio/*"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(shareIntent, "Share Recording")
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(
+                                            context,
+                                            "Could not share this recording",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
                             }
                         )
                     }
                 }
             }
         }
+    }
+    // M-16: deleting a recording asks first, in the same dialog
+    // style as the contact-delete confirmation. The file delete runs
+    // off the main thread and its real result is reported (M-36).
+    recordingToDelete?.let { rec ->
+        AlertDialog(
+            onDismissRequest = { recordingToDelete = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = RingivaCallRed,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("Delete Recording?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("This recording will be permanently deleted. This action cannot be undone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        recordingToDelete = null
+                        if (currentPlayingId == rec.id) stopPlayer()
+                        scope.launch {
+                            val fileDeleted = withContext(Dispatchers.IO) {
+                                val file = File(rec.filePath)
+                                !file.exists() || file.delete()
+                            }
+                            if (fileDeleted) {
+                                viewModel.deleteRecording(rec)
+                                Toast.makeText(
+                                    context,
+                                    "Recording deleted",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Could not delete the recording file",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RingivaCallRed)
+                ) {
+                    Text("Delete Permanently", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { recordingToDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 }
 
@@ -231,7 +362,7 @@ fun RecordingCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "${recording.direction} • ${recording.sipAccount}",
+                        text = recordingMetaLine(recording),
                         style = MaterialTheme.typography.bodySmall,
                         color = RingivaGreen,
                         fontSize = 11.sp
@@ -249,4 +380,27 @@ fun RecordingCard(
             }
         }
     }
+}
+
+/**
+ * Third card line. Older recordings stored the generic direction
+ * "Call" and account "Ringiva SIP" for every recording — those are
+ * placeholders, not facts, so they are not shown as if measured.
+ * Real direction/account values (when the engine records them) and
+ * the real file size are shown instead.
+ */
+private fun recordingMetaLine(recording: CallRecordingEntity): String {
+    val parts = mutableListOf<String>()
+    if (recording.direction == "Incoming" || recording.direction == "Outgoing") {
+        parts += recording.direction
+    }
+    if (recording.sipAccount.isNotBlank() && recording.sipAccount != "Ringiva SIP") {
+        parts += recording.sipAccount
+    }
+    if (parts.isEmpty()) parts += "Call recording"
+    if (recording.fileSize > 0) {
+        val kb = recording.fileSize / 1024.0
+        parts += if (kb >= 1024) String.format("%.1f MB", kb / 1024) else String.format("%.0f KB", kb)
+    }
+    return parts.joinToString(" • ")
 }

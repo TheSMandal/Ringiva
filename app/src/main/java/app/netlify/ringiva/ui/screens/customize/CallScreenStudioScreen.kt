@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +51,12 @@ fun CallScreenStudioScreen(
     modifier: Modifier = Modifier
 ) {
     val currentConfig by viewModel.callScreenConfig.collectAsState()
-    var previewState by remember { mutableStateOf(StudioPreviewState.INCOMING) }
+    var previewStateName by rememberSaveable { mutableStateOf(StudioPreviewState.INCOMING.name) }
+    val previewState = try {
+        StudioPreviewState.valueOf(previewStateName)
+    } catch (_: Throwable) {
+        StudioPreviewState.INCOMING
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -151,7 +157,7 @@ fun CallScreenStudioScreen(
                     }
                     FilterChip(
                         selected = previewState == state,
-                        onClick = { previewState = state },
+                        onClick = { previewStateName = state.name },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -183,7 +189,19 @@ fun CallScreenStudioScreen(
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.updateCallScreenConfig(CallScreenConfig.forDesign(design.id)) }
+                            .clickable {
+                                // M-07: selecting a design keeps the
+                                // user's customisations (background,
+                                // accent, avatar, name size, gesture,
+                                // banner) instead of wiping them.
+                                viewModel.updateCallScreenConfig(
+                                    currentConfig.copy(
+                                        preset = design.id,
+                                        buttonShape = if (design.endStyle == EndButtonStyle.PILL) "Pill" else "Circle",
+                                        showSipUri = false
+                                    )
+                                )
+                            }
                             .then(
                                 if (isSelected) Modifier.border(
                                     2.5.dp,
@@ -258,7 +276,7 @@ fun CallScreenStudioScreen(
                 ) {
                     Tab(
                         selected = currentConfig.backgroundType == "Gradient",
-                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Gradient", gradientId = "design")) },
+                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Gradient")) },
                         text = { Text("Gradient") }
                     )
                     Tab(
@@ -268,7 +286,23 @@ fun CallScreenStudioScreen(
                     )
                     Tab(
                         selected = currentConfig.backgroundType == "Image",
-                        onClick = { viewModel.updateCallScreenConfig(currentConfig.copy(backgroundType = "Image")) },
+                        onClick = {
+                            // m-06: with no photo chosen yet, open
+                            // the picker instead of selecting an
+                            // empty Image background that silently
+                            // falls back to the gradient.
+                            if (currentConfig.customImageUri.isNullOrBlank()) {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            } else {
+                                viewModel.updateCallScreenConfig(
+                                    currentConfig.copy(backgroundType = "Image")
+                                )
+                            }
+                        },
                         text = { Text("Gallery Photo") }
                     )
                 }
@@ -553,7 +587,7 @@ fun CallScreenStudioScreen(
                 }
             }
 
-            // 6. Switches for Banner & SIP URI
+            // 6. Switch for the account banner
             Card(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
@@ -569,7 +603,7 @@ fun CallScreenStudioScreen(
                         SettingsIconCircle(icon = Icons.Default.AccountCircle)
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Show SIP Account Banner", fontWeight = FontWeight.SemiBold)
-                            Text("Displays 'via Alliance' badge on calls", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Shows the account name on calls, for example 'via Alliance'", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = currentConfig.showAccountBanner,
@@ -577,23 +611,6 @@ fun CallScreenStudioScreen(
                         )
                     }
 
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SettingsIconCircle(icon = Icons.Default.Language)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Show Technical SIP URI", fontWeight = FontWeight.SemiBold)
-                            Text("Shows raw sip: address under phone number", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(
-                            checked = currentConfig.showSipUri,
-                            onCheckedChange = { viewModel.updateCallScreenConfig(currentConfig.copy(showSipUri = it)) }
-                        )
-                    }
                 }
             }
 

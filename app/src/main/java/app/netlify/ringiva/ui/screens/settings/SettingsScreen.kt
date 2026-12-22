@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -62,11 +63,12 @@ fun SettingsScreen(
     onNavigateToAbout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var isAdvancedExpanded by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isAdvancedExpanded by rememberSaveable { mutableStateOf(false) }
     val themeConfig by viewModel.themeConfig.collectAsState()
     // Current ringtone, shown in the Ringtone row's subtitle.
     val ringtoneConfig by viewModel.preferences.ringtoneConfig.collectAsState()
+    val selectedCountry by viewModel.selectedCountry.collectAsState()
     val settingsContext = LocalContext.current
 
     // Manual "Check for updates" (1.1.18): runs the same GitHub check
@@ -84,7 +86,7 @@ fun SettingsScreen(
     // 1. Essential User-Friendly Categories
     // FIX 4 (main list): every row's 40dp circle carries a REAL
     // matching icon — never an empty circle or a lone dot.
-    val standardCategories = remember(ringtoneConfig) {
+    val standardCategories = remember(ringtoneConfig, selectedCountry) {
         listOf(
             SettingsCategory(
                 header = "SIP ACCOUNT & REGISTRATION",
@@ -103,7 +105,7 @@ fun SettingsScreen(
                 items = listOf(
                     SettingsItem(
                         title = "Call Quality & Audio Enhancement",
-                        subtitle = "Hardware AEC, AGC dynamic gain, noise suppression & audio focus",
+                        subtitle = "Echo cancellation, audio support & proximity screen blank",
                         icon = Icons.Default.GraphicEq,
                         keywords = listOf("echo", "noise", "gain", "audio", "quality", "aec", "agc", "suppression", "bluetooth"),
                         action = onNavigateToAudioQuality
@@ -117,9 +119,9 @@ fun SettingsScreen(
                     ),
                     SettingsItem(
                         title = "Call Recordings",
-                        subtitle = "Browse, playback, export and manage recorded calls",
+                        subtitle = "Browse, play back, share and manage recorded calls",
                         icon = Icons.Default.Mic,
-                        keywords = listOf("recording", "record", "audio", "wav", "aac", "storage"),
+                        keywords = listOf("recording", "record", "audio", "wav", "storage"),
                         action = onNavigateToRecordings
                     )
                 )
@@ -129,9 +131,9 @@ fun SettingsScreen(
                 items = listOf(
                     SettingsItem(
                         title = "Country & International Dialing",
-                        subtitle = "Default country (🇮🇳 India +91) and number prefix normalization",
+                        subtitle = "Default country (${selectedCountry.flagEmoji} ${selectedCountry.countryName} ${selectedCountry.dialCode}) and number prefix normalization",
                         icon = Icons.Default.Public,
-                        keywords = listOf("country", "dialing", "international", "india", "+91", "prefix", "code", "calling"),
+                        keywords = listOf("country", "dialing", "international", "india", "+91", "prefix", "code", "calling", selectedCountry.countryName.lowercase(), selectedCountry.dialCode),
                         action = onNavigateToCountryDialing
                     )
                 )
@@ -183,7 +185,7 @@ fun SettingsScreen(
                     ),
                     SettingsItem(
                         title = "Call Screen Studio",
-                        subtitle = "8 OEM presets (Vivo, OPPO, Samsung, Pixel), gallery wallpapers & buttons",
+                        subtitle = "20 call screen designs, gallery photo background & buttons",
                         icon = Icons.Default.Palette,
                         keywords = listOf("call screen", "studio", "vivo", "oppo", "samsung", "pixel", "caller id", "incoming", "wallpaper", "preset"),
                         action = onNavigateToCallerIdCustomizer
@@ -198,14 +200,14 @@ fun SettingsScreen(
         listOf(
             SettingsItem(
                 title = "SIP Audio Codecs",
-                subtitle = "Opus, G.711 μ-law, A-law, G.722, GSM, AMR, iLBC priority & toggle",
+                subtitle = "G.722, G.711 A-law/μ-law, iLBC, GSM — priority & on/off",
                 icon = Icons.Default.Audiotrack,
-                keywords = listOf("codec", "codecs", "opus", "g711", "g722", "pcmu", "pcma", "bitrate"),
+                keywords = listOf("codec", "codecs", "g711", "g722", "pcmu", "pcma", "ilbc", "gsm", "bitrate"),
                 action = onNavigateToCodecs
             ),
             SettingsItem(
                 title = "SIP Protocol Diagnostics",
-                subtitle = "Automated test suite for registration, DNS, STUN & socket handshake",
+                subtitle = "Checks for account, DNS, STUN, server reachability & readiness",
                 icon = Icons.Default.Speed,
                 keywords = listOf("diagnostics", "sip", "test", "handshake", "ping", "dns", "stun"),
                 action = onNavigateToSipDiagnostics
@@ -224,9 +226,9 @@ fun SettingsScreen(
     val aboutItem = remember {
         SettingsItem(
             title = "About Ringiva",
-            subtitle = "Version, developer info, open-source licenses & legal",
+            subtitle = "Version, developer info & links",
             icon = Icons.Default.Info,
-            keywords = listOf("about", "developer", "samim", "mandal", "email", "github", "twitter", "version", "licenses"),
+            keywords = listOf("about", "developer", "samim", "mandal", "email", "github", "twitter", "version", "links"),
             action = onNavigateToAbout
         )
     }
@@ -272,6 +274,21 @@ fun SettingsScreen(
     }
 
     val showAdvancedSection = !isSearching || filteredAdvancedItems.isNotEmpty()
+
+    // m-02: search matches per row — Appearance included, and About /
+    // Check for updates no longer appear together when only one matches.
+    fun SettingsItem.matchesSearch(): Boolean =
+        title.contains(searchQuery, ignoreCase = true) ||
+            subtitle.contains(searchQuery, ignoreCase = true) ||
+            keywords.any { it.contains(searchQuery, ignoreCase = true) }
+    val showAppearance = !isSearching ||
+        listOf("appearance", "dark", "light", "theme", "system", "mode")
+            .any { it.contains(searchQuery, ignoreCase = true) }
+    val showAboutItem = !isSearching || aboutItem.matchesSearch()
+    val showCheckUpdatesItem = !isSearching || checkUpdatesItem.matchesSearch()
+    val hasSearchResults = filteredStandardCategories.isNotEmpty() ||
+        filteredAdvancedItems.isNotEmpty() || showAppearance ||
+        showAboutItem || showCheckUpdatesItem
 
     Column(
         modifier = modifier
@@ -336,7 +353,7 @@ fun SettingsScreen(
         // Appearance Mode (preview .modebtns): 3 buttons, selected =
         // green gradient with white text, unselected = surface + border.
         // The section carries a real DarkMode icon circle (FIX 4).
-        if (!isSearching) {
+        if (showAppearance) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "APPEARANCE MODE",
@@ -520,12 +537,8 @@ fun SettingsScreen(
                 }
             }
 
-            // About Category
-            if (!isSearching || aboutItem.title.contains(searchQuery, ignoreCase = true) ||
-                aboutItem.keywords.any { it.contains(searchQuery, ignoreCase = true) } ||
-                checkUpdatesItem.title.contains(searchQuery, ignoreCase = true) ||
-                checkUpdatesItem.keywords.any { it.contains(searchQuery, ignoreCase = true) }
-            ) {
+            // About Category — each row matches search on its own.
+            if (showAboutItem || showCheckUpdatesItem) {
                 item(key = "about_section") {
                     Column {
                         Text(
@@ -536,15 +549,43 @@ fun SettingsScreen(
                             letterSpacing = 1.sp,
                             modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp)
                         )
-                        SettingsItemRow(item = aboutItem)
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline,
-                            thickness = 1.dp
+                        if (showAboutItem) {
+                            SettingsItemRow(item = aboutItem)
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline,
+                                thickness = 1.dp
+                            )
+                        }
+                        if (showCheckUpdatesItem) {
+                            SettingsItemRow(item = checkUpdatesItem)
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline,
+                                thickness = 1.dp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Honest empty state instead of a blank list.
+            if (isSearching && !hasSearchResults) {
+                item(key = "search_empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "No settings match \"$searchQuery\"",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        SettingsItemRow(item = checkUpdatesItem)
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline,
-                            thickness = 1.dp
+                        Text(
+                            text = "Try a different word, for example Codecs, Echo or Accounts.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

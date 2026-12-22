@@ -32,7 +32,11 @@ import androidx.compose.ui.unit.sp
 import app.netlify.ringiva.data.DeviceContactsHelper
 import app.netlify.ringiva.data.SipUriUtils
 import app.netlify.ringiva.data.entity.ContactEntity
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import app.netlify.ringiva.ui.components.RingivaLogo
+import app.netlify.ringiva.ui.components.SaveContactFlowHost
+import app.netlify.ringiva.ui.components.SaveContactFlowState
 import app.netlify.ringiva.ui.theme.VivoCallGreen
 import app.netlify.ringiva.ui.theme.VivoChevronBgDark
 import app.netlify.ringiva.ui.theme.VivoChevronBgLight
@@ -54,17 +58,32 @@ fun ContactsScreen(
     val context = LocalContext.current
     val contacts by viewModel.contacts.collectAsState()
     val isSyncing by viewModel.isSyncingContacts.collectAsState()
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     var selectedContactForDetail by remember { mutableStateOf<ContactEntity?>(null) }
     var selectedContactForEdit by remember { mutableStateOf<ContactEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
 
-    // Minimal select mode (preview): ✓ toggles it on, title shows
-    // "N selected", ✓ confirms and ✕ clears — both exit select mode
-    // (no bulk action exists in the app; confirm just exits).
-    var selectMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // Select mode (M-04): ✓ toggles it on, title shows "N selected",
+    // ★ adds the selection to favourites, the trash icon deletes the
+    // selection after a confirmation, ✕ clears and exits. Before
+    // this fix ✓ and ✕ both just exited — selecting did nothing.
+    var selectMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable(
+        saver = listSaver<Set<Long>, Long>(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var bulkDeletePendingPermission by remember { mutableStateOf(false) }
+
+    // Save-contact permission flow (M-13), shared with Keypad/Recents.
+    val saveContactFlow = remember { SaveContactFlowState() }
+
+    // Sync feedback (m-06): only for a sync the user asked for.
+    var syncRequestedByUser by remember { mutableStateOf(false) }
+    var syncSeenRunning by remember { mutableStateOf(false) }
 
     var hasContactsPermission by remember {
         mutableStateOf(DeviceContactsHelper.hasReadPermission(context))
@@ -75,7 +94,52 @@ fun ContactsScreen(
     ) { isGranted ->
         hasContactsPermission = isGranted
         if (isGranted) {
+            syncRequestedByUser = true
             viewModel.syncDeviceContacts()
+        } else {
+            syncRequestedByUser = false
+            Toast.makeText(
+                context,
+                "Contact permission not granted — phone contacts will not be shown",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // Bulk-delete WRITE_CONTACTS request (only when the selection
+    // contains phone contacts). Granted: delete. Denied: keep the
+    // selection and say so — never claim a delete that did not happen.
+    val bulkDeletePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && bulkDeletePendingPermission) {
+            bulkDeletePendingPermission = false
+            val toDelete = contacts.filter { it.id in selectedIds }
+            toDelete.forEach { viewModel.deleteContact(it) }
+            Toast.makeText(
+                context,
+                "${toDelete.size} contacts removed",
+                Toast.LENGTH_SHORT
+            ).show()
+            selectMode = false
+            selectedIds = emptySet()
+        } else {
+            bulkDeletePendingPermission = false
+            Toast.makeText(
+                context,
+                "Permission required to delete phone contacts — nothing was deleted",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    LaunchedEffect(isSyncing) {
+        if (isSyncing && syncRequestedByUser) {
+            syncSeenRunning = true
+        } else if (!isSyncing && syncSeenRunning) {
+            syncSeenRunning = false
+            syncRequestedByUser = false
+            Toast.makeText(context, "Phone contacts synced", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -125,18 +189,54 @@ fun ContactsScreen(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (selectMode) {
-                        // Confirm (green ✓) — exits select mode.
+                        val hasSelection = selectedIds.isNotEmpty()
+                        // Bulk favourite (★) — same 38dp circle style.
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
                                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                .clickable {
+                                .clickable(enabled = hasSelection) {
+                                    val selected = contacts.filter { it.id in selectedIds }
+                                    val toFavourite = selected.filter { !it.isFavorite }
+                                    toFavourite.forEach { viewModel.toggleFavorite(it) }
+                                    Toast.makeText(
+                                        context,
+                                        if (toFavourite.isEmpty()) {
+                                            "Already in favourites"
+                                        } else {
+                                            "${toFavourite.size} added to favourites"
+                                        },
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                     selectMode = false
                                     selectedIds = emptySet()
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(text = "✓", fontSize = 18.sp, color = VivoCallGreen)
+                            Text(
+                                text = "★",
+                                fontSize = 18.sp,
+                                color = if (hasSelection) Color(0xFFF59E0B)
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        // Bulk delete — confirmation first (below).
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable(enabled = hasSelection) {
+                                    showBulkDeleteConfirm = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete selected contacts",
+                                tint = if (hasSelection) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                         // Clear (✕) — clears the selection, exits select mode.
                         Box(
@@ -221,6 +321,12 @@ fun ContactsScreen(
                 IconButton(
                     onClick = {
                         if (hasContactsPermission) {
+                            syncRequestedByUser = true
+                            Toast.makeText(
+                                context,
+                                "Syncing phone contacts...",
+                                Toast.LENGTH_SHORT
+                            ).show()
                             viewModel.syncDeviceContacts()
                         } else {
                             permissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
@@ -457,15 +563,95 @@ fun ContactsScreen(
                 selectedContactForEdit = null
             },
             onSave = { updated, saveToDevice ->
-                viewModel.saveContact(updated, saveToDevice) { success ->
-                    val msg = if (saveToDevice) "Contact saved to phone address book" else "Contact saved in Ringiva"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                // M-13: request WRITE_CONTACTS at save time when the
+                // phone book is involved; the toast reports the real
+                // outcome from the ViewModel result.
+                saveContactFlow.request(context, updated, saveToDevice) { contact, toDevice, denied ->
+                    viewModel.saveContactDetailed(contact, toDevice) { result ->
+                        val msg = when {
+                            denied -> "Saved in Ringiva only — phone address book permission was not granted"
+                            result == RingivaViewModel.SaveContactResult.SAVED_TO_DEVICE_AND_APP -> "Contact saved to phone address book"
+                            result == RingivaViewModel.SaveContactResult.DEVICE_SAVE_FAILED -> "Saved in Ringiva — could not save to phone address book"
+                            result == RingivaViewModel.SaveContactResult.FAILED -> "Could not save contact"
+                            else -> "Contact saved in Ringiva"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                    showAddDialog = false
+                    selectedContactForEdit = null
                 }
-                showAddDialog = false
-                selectedContactForEdit = null
             }
         )
     }
+    // Bulk-delete confirmation (M-04), same dialog style as the
+    // single contact-delete confirmation.
+    if (showBulkDeleteConfirm) {
+        val selected = contacts.filter { it.id in selectedIds }
+        val hasDeviceContacts = selected.any { it.isDeviceContact }
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Delete ${selected.size} contacts?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    if (hasDeviceContacts) {
+                        "The selected contacts will be deleted. Contacts from your phone address book will also be removed from the phone. This action cannot be undone."
+                    } else {
+                        "The selected contacts will be deleted from Ringiva. This action cannot be undone."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBulkDeleteConfirm = false
+                        if (hasDeviceContacts &&
+                            !DeviceContactsHelper.hasWritePermission(context)
+                        ) {
+                            bulkDeletePendingPermission = true
+                            bulkDeletePermissionLauncher.launch(
+                                android.Manifest.permission.WRITE_CONTACTS
+                            )
+                        } else {
+                            selected.forEach { viewModel.deleteContact(it) }
+                            Toast.makeText(
+                                context,
+                                "${selected.size} contacts removed",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            selectMode = false
+                            selectedIds = emptySet()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Delete Permanently", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    SaveContactFlowHost(saveContactFlow)
 }
 
 /** Section letter for a contact name: strip a leading '+', first char
@@ -494,7 +680,7 @@ fun ContactItemCard(
 ) {
     val avatarColor = remember(contact) {
         try {
-            Color(android.graphics.Color.parseColor(contact.avatarColorHex))
+            Color(app.netlify.ringiva.data.SafeColor.parseArgbOrNull(contact.avatarColorHex) ?.toInt() ?: 0xFF757575.toInt())
         } catch (_: Throwable) {
             RingivaGreen
         }

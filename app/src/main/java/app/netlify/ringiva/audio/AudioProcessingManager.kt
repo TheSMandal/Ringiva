@@ -46,22 +46,22 @@ class AudioProcessingManager(
                 featureName = "Acoustic Echo Cancellation (AEC)",
                 isHardwareSupported = isAecSupported,
                 isEnabled = ecEnabled,
-                statusText = if (ecEnabled) "Software EC On (Speex, 200 ms tail)" else "Off — remote party may hear echo",
+                statusText = if (ecEnabled) "Software EC On (Speex, route-aware tail)" else "Off — remote party may hear echo",
                 description = "PJSIP software echo cancellation stops the remote party hearing their own voice back. Device hardware AEC available: ${if (isAecSupported) "yes" else "no"} (the engine EC above is what actually runs)."
             ),
             AudioProcessingFeatureStatus(
                 featureName = "Noise Suppression (NS)",
                 isHardwareSupported = isNsSupported,
-                isEnabled = isNsSupported,
-                statusText = if (isNsSupported) "Hardware Filter Active" else "Controlled by Android/device",
-                description = "Suppresses ambient background noise and stationary room reverberation."
+                isEnabled = false,
+                statusText = if (isNsSupported) "Supported by this phone" else "Not reported by this phone",
+                description = "Android/device may suppress background noise during calls; Ringiva does not switch this on itself."
             ),
             AudioProcessingFeatureStatus(
                 featureName = "Automatic Gain Control (AGC)",
                 isHardwareSupported = isAgcSupported,
-                isEnabled = isAgcSupported,
-                statusText = if (isAgcSupported) "Dynamic Gain Active" else "Controlled by Android/device",
-                description = "Dynamically standardizes microphone input volume across varying distances."
+                isEnabled = false,
+                statusText = if (isAgcSupported) "Supported by this phone" else "Not reported by this phone",
+                description = "Android/device may standardize microphone volume during calls; Ringiva does not switch this on itself."
             ),
             AudioProcessingFeatureStatus(
                 featureName = "Telecom Audio Focus",
@@ -71,11 +71,11 @@ class AudioProcessingManager(
                 description = "Automatically ducks or pauses background media apps during VoIP calls."
             ),
             AudioProcessingFeatureStatus(
-                featureName = "Proximity Sensor Auto-Mute",
+                featureName = "Proximity Sensor (Screen Blank)",
                 isHardwareSupported = true,
                 isEnabled = true,
                 statusText = "Controlled by Android/device",
-                description = "Disables touchscreen and screen display while phone is against user's face."
+                description = "Blanks the screen while the phone is against your face on earpiece calls. It does not mute the microphone."
             )
         )
         _features.value = list

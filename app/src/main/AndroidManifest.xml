@@ -4,7 +4,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- ACCESS_WIFI_STATE removed (1.1.25, audit m-20): zero
+         WifiManager use in the app; network state comes from
+         ConnectivityManager, which needs only ACCESS_NETWORK_STATE. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
@@ -14,7 +16,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- FOREGROUND_SERVICE_MICROPHONE removed (1.1.25, audit
+         M-32/m-20): no service uses the microphone FGS type; both
+         foreground services run as phoneCall only. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <!-- Telecom Phone Account: TelecomManager.getPhoneAccount()
          enforces READ_PHONE_NUMBERS — without this declaration the
@@ -23,7 +27,11 @@
          never succeed. Runtime (dangerous, PHONE group) permission:
          requested by the Fix button before re-registering. -->
     <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
-    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <!-- Legacy BLUETOOTH capped at API 30 (1.1.25, audit M-34):
+         from Android 12 the runtime BLUETOOTH_CONNECT permission
+         (requested when the Bluetooth route is chosen) replaces it. -->
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Always-full-screen incoming calls: launching MainActivity
@@ -80,7 +88,7 @@
         <service
             android:name=".service.VoipCallService"
             android:exported="false"
-            android:foregroundServiceType="phoneCall|microphone" />
+            android:foregroundServiceType="phoneCall" />
 
         <!-- Keep-alive: holds the process (and the PJSIP stack) open
              while the app is closed so incoming SIP calls can arrive.
@@ -107,12 +115,19 @@
 
         <!-- M4: re-initialise the engine and re-register accounts after a
              reboot so incoming calls are not missed. exported=true is
-             required: BOOT_COMPLETED is sent by the system, outside the app. -->
+             required: BOOT_COMPLETED is sent by the system, outside the app.
+             FIX (1.1.25, audit M-30): MY_PACKAGE_REPLACED revives the
+             engine/keep-alive after an app update (before, incoming
+             calls were missed until the app was opened), and
+             QUICKBOOT_POWERON covers quick-boot devices that never
+             send BOOT_COMPLETED. -->
         <receiver
             android:name=".service.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 

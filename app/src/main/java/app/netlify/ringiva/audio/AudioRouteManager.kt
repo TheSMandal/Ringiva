@@ -126,9 +126,11 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                 val devices = audioManager.availableCommunicationDevices
                 for (d in devices) {
                     when (d.type) {
+                        // FIX (1.1.25, M-19): A2DP-only devices cannot
+                        // carry call audio and no longer count as
+                        // call Bluetooth (AudioRoutingPolicy).
                         AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                        AudioDeviceInfo.TYPE_BLE_HEADSET,
-                        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
+                        AudioDeviceInfo.TYPE_BLE_HEADSET -> {
                             btConnected = true
                             if (!routes.contains(AudioDeviceRoute.BLUETOOTH)) {
                                 routes.add(AudioDeviceRoute.BLUETOOTH)
@@ -146,7 +148,7 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
             } else {
                 val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                 for (d in outputs) {
-                    if (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) {
+                    if (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                         btConnected = true
                         if (!routes.contains(AudioDeviceRoute.BLUETOOTH)) {
                             routes.add(AudioDeviceRoute.BLUETOOTH)
@@ -172,15 +174,39 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         }
     }
 
+    /**
+     * FIX (1.1.25, m-07): the proximity screen-off lock is held only
+     * on the earpiece during a live call (AudioRoutingPolicy), with
+     * no 10-minute cap — the old route-blind acquire blanked speaker/
+     * Bluetooth calls near the face and expired mid-call on long
+     * earpiece calls. This is the single proximity implementation
+     * (the SipWakeLockManager duplicate is deleted).
+     */
+    private fun updateProximityLock(route: AudioDeviceRoute, callActive: Boolean) {
+        val shouldHold = AudioRoutingPolicy.proximityShouldHold(route, callActive)
+        try {
+            if (shouldHold) {
+                if (proximitySensor != null) {
+                    sensorManager?.registerListener(this, proximitySensor, SensorManager.SENSOR_DELAY_NORMAL)
+                }
+                if (proximityWakeLock?.isHeld == false) {
+                    proximityWakeLock?.acquire()
+                }
+            } else {
+                sensorManager?.unregisterListener(this)
+                if (proximityWakeLock?.isHeld == true) {
+                    proximityWakeLock?.release()
+                }
+                _isNearFace.value = false
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "updateProximityLock failed: ${e.message}")
+        }
+    }
+
     fun startCallAudio() {
         try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (proximitySensor != null) {
-                sensorManager?.registerListener(this, proximitySensor, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-            if (proximityWakeLock?.isHeld == false) {
-                try { proximityWakeLock?.acquire(10 * 60 * 1000L) } catch (_: Exception) {}
-            }
             updateAvailableRoutes()
             // Do NOT clobber a route the user already chose (e.g. the
             // speaker, turned on while the phone was still ringing):
@@ -189,13 +215,23 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
             // speaker switched on during ringing was lost the moment
             // the call connected. Only apply the default (Bluetooth
             // if connected, else earpiece) when nothing was chosen.
-            if (audioManager.isSpeakerphoneOn) {
-                _currentRoute.value = AudioDeviceRoute.SPEAKERPHONE
-            } else if (_isBluetoothConnected.value) {
-                setRoute(AudioDeviceRoute.BLUETOOTH)
-            } else {
-                setRoute(AudioDeviceRoute.EARPIECE)
+            // FIX (1.1.25, M-19): an explicit preference (including
+            // earpiece) wins over auto-Bluetooth here too — the old
+            // code auto-selected Bluetooth whenever connected.
+            val preferred = app.netlify.ringiva.sip.SipEngine.preferredAudioRoute
+            val target = AudioRoutingPolicy.defaultRoute(
+                preferred = preferred,
+                speakerOn = audioManager.isSpeakerphoneOn,
+                bluetoothCallCapable = _isBluetoothConnected.value
+            )
+            when {
+                target == null -> Unit // wired: OS owns the path
+                target == AudioDeviceRoute.SPEAKERPHONE &&
+                    audioManager.isSpeakerphoneOn && preferred == null ->
+                    _currentRoute.value = AudioDeviceRoute.SPEAKERPHONE
+                else -> setRoute(target)
             }
+            updateProximityLock(_currentRoute.value, callActive = true)
         } catch (e: Exception) {
             Log.e(TAG, "startCallAudio error: ${e.message}")
         }
@@ -203,10 +239,7 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
 
     fun stopCallAudio() {
         try {
-            sensorManager?.unregisterListener(this)
-            if (proximityWakeLock?.isHeld == true) {
-                try { proximityWakeLock?.release() } catch (_: Exception) {}
-            }
+            updateProximityLock(_currentRoute.value, callActive = false)
             // Next call starts from the default route again (FIX 1.1.23).
             app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(null)
             _currentRoute.value = AudioDeviceRoute.EARPIECE
@@ -240,12 +273,22 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         }
     }
 
-    fun setRoute(route: AudioDeviceRoute) {
+    /**
+     * Routes call audio to [route] and returns the ACHIEVED route
+     * (FIX 1.1.25, M-19): setCommunicationDevice results are honoured
+     * — the old code ignored the Boolean and reported the requested
+     * route even when the OS refused it, so the UI showed
+     * Speaker/Bluetooth while audio stayed elsewhere. Session flags
+     * are synced from the achieved route so the call screen, the
+     * notification path and this manager cannot disagree.
+     */
+    fun setRoute(route: AudioDeviceRoute): AudioDeviceRoute {
         val previousRoute = _currentRoute.value
+        var success = false
         try {
             when (route) {
                 AudioDeviceRoute.EARPIECE -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val earpiece = audioManager.availableCommunicationDevices.find {
                             it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                         }
@@ -253,84 +296,99 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                             audioManager.setCommunicationDevice(earpiece)
                         } else {
                             audioManager.clearCommunicationDevice()
+                            true
                         }
+                    } else true
+                    if (success) {
+                        audioManager.isSpeakerphoneOn = false
+                        try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
+                        audioManager.isBluetoothScoOn = false
                     }
-                    audioManager.isSpeakerphoneOn = false
-                    try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
-                    audioManager.isBluetoothScoOn = false
-                    _currentRoute.value = AudioDeviceRoute.EARPIECE
                 }
                 AudioDeviceRoute.SPEAKERPHONE -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val speaker = audioManager.availableCommunicationDevices.find {
                             it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                         }
-                        if (speaker != null) {
-                            audioManager.setCommunicationDevice(speaker)
-                        }
+                        speaker != null && audioManager.setCommunicationDevice(speaker)
+                    } else true
+                    if (success) {
+                        audioManager.isSpeakerphoneOn = true
+                        try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
+                        audioManager.isBluetoothScoOn = false
                     }
-                    audioManager.isSpeakerphoneOn = true
-                    try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
-                    audioManager.isBluetoothScoOn = false
-                    _currentRoute.value = AudioDeviceRoute.SPEAKERPHONE
                 }
                 AudioDeviceRoute.BLUETOOTH -> {
-                    audioManager.isSpeakerphoneOn = false
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        // SCO/BLE only: an A2DP device cannot carry
+                        // call audio (M-19).
                         val btDevice = audioManager.availableCommunicationDevices.find {
                             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                         }
-                        if (btDevice != null) {
+                        success = btDevice != null &&
                             audioManager.setCommunicationDevice(btDevice)
-                            _currentRoute.value = AudioDeviceRoute.BLUETOOTH
-                        } else {
+                        if (btDevice == null) {
                             Log.w(TAG, "No Bluetooth communication device found")
                         }
                     } else {
-                        try {
+                        success = try {
                             audioManager.startBluetoothSco()
                             audioManager.isBluetoothScoOn = true
-                            _currentRoute.value = AudioDeviceRoute.BLUETOOTH
+                            true
                         } catch (e: Exception) {
                             Log.w(TAG, "startBluetoothSco failed: ${e.message}")
+                            false
                         }
                     }
+                    if (success) audioManager.isSpeakerphoneOn = false
                 }
                 AudioDeviceRoute.WIRED_HEADSET -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val wired = audioManager.availableCommunicationDevices.find {
                             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
                         }
-                        if (wired != null) {
-                            audioManager.setCommunicationDevice(wired)
-                        }
+                        wired != null && audioManager.setCommunicationDevice(wired)
+                    } else true
+                    if (success) {
+                        audioManager.isSpeakerphoneOn = false
+                        try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
+                        audioManager.isBluetoothScoOn = false
                     }
-                    audioManager.isSpeakerphoneOn = false
-                    try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
-                    audioManager.isBluetoothScoOn = false
-                    _currentRoute.value = AudioDeviceRoute.WIRED_HEADSET
                 }
             }
-            // FIX (1.1.23, DialDuo 9a6e550): remember the applied route
-            // as the user's preference so routeAudioToDefault cannot
-            // override it (e.g. auto-Bluetooth over an explicit
-            // earpiece choice) when the call connects. This is the
-            // single choke point: toggle, chooser and programmatic
-            // sets all pass through here.
-            app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(_currentRoute.value)
+            val achieved = AudioRoutingPolicy.achievedRoute(route, success, previousRoute)
+            _currentRoute.value = achieved
+            if (!success) {
+                Log.w(TAG, "setRoute($route) not achieved; staying on $previousRoute")
+            }
+            // Remember the ACHIEVED route as the user's preference so
+            // routeAudioToDefault cannot override it (e.g.
+            // auto-Bluetooth over an explicit earpiece choice) when
+            // the call connects. Single choke point: toggle, chooser
+            // and programmatic sets all pass through here.
+            app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(achieved)
+            // Sync session flags from the achieved route (M-19).
+            app.netlify.ringiva.sip.SipEngine.updateActiveCallSession {
+                it.copy(
+                    isSpeakerOn = achieved == AudioDeviceRoute.SPEAKERPHONE,
+                    isBluetoothOn = achieved == AudioDeviceRoute.BLUETOOTH
+                )
+            }
+            updateProximityLock(
+                achieved,
+                callActive = app.netlify.ringiva.sip.SipEngine.activeCall.value != null ||
+                    app.netlify.ringiva.sip.SipEngine.incomingCall.value != null
+            )
             // Route-change audio repair: after the OS settles on the
             // new communication device (150 ms), rebuild the PJSIP
             // bridge so audio survives the switch. Only when a call is
             // live and the route actually changed.
             val session = app.netlify.ringiva.sip.SipEngine.activeCall.value
-            if (session != null && _currentRoute.value != previousRoute) {
+            if (session != null && achieved != previousRoute) {
                 val callIdInt = session.callId.toIntOrNull()
                 if (callIdInt != null) {
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        // Validity re-check when it fires (FIX 1.1.23):
-                        // the call may have ended inside the window.
                         if (app.netlify.ringiva.sip.SipEngine.activeCall.value?.callId == session.callId) {
                             app.netlify.ringiva.sip.SipEngine
                                 .reopenAndBridgeCallAudio(callIdInt, "route-change")
@@ -338,8 +396,10 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                     }, 150L)
                 }
             }
+            return achieved
         } catch (e: Exception) {
             Log.e(TAG, "setRoute error: ${e.message}")
+            return previousRoute
         }
     }
 
@@ -351,8 +411,8 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         // three routes on this button. Bluetooth is skipped here
         // when nothing is connected (nextSpeakerRoute).
         val nextRoute = nextSpeakerRoute(_currentRoute.value, _isBluetoothConnected.value)
-        setRoute(nextRoute)
-        return nextRoute
+        // Return the achieved route, not the requested one (M-19).
+        return setRoute(nextRoute)
     }
 
     override fun onSensorChanged(event: SensorEvent?) {

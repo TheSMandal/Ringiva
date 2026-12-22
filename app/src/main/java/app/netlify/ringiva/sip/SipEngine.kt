@@ -148,10 +148,38 @@ object SipEngine {
     private val regEpoch = ConcurrentHashMap<Long, Int>()
     private val regEvents = ConcurrentHashMap<Long, RegEvent>()
 
+    /**
+     * FIX (1.1.25, R-05): process network binding held across a
+     * network-switch rebuild until registration answers or a timeout
+     * — the old code unbound in a finally block before the async
+     * REGISTER necessarily egressed on the new interface.
+     * [boundNetworkGeneration] invalidates stale timeout releases.
+     */
+    private val boundNetworkGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var processBoundToNetwork: Boolean = false
+
+    private fun releaseProcessNetworkBinding(generation: Int) {
+        if (boundNetworkGeneration.get() != generation) return
+        if (!processBoundToNetwork) return
+        processBoundToNetwork = false
+        try {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+            cm?.bindProcessToNetwork(null)
+            SipLogger.log(TAG, "Released process network binding (gen=$generation)", false)
+        } catch (_: Throwable) {}
+    }
+
     /** Called by SipAccountDelegate.onRegState after setAccountStatus. */
     internal fun recordRegEvent(accountId: Long, status: String, code: Int) {
         val epoch = regEpoch[accountId] ?: 0
         regEvents[accountId] = RegEvent(epoch, status, code, System.currentTimeMillis())
+        // Registration answered on the new interface: the binding
+        // has done its job (R-05).
+        if (processBoundToNetwork && status != "Registering") {
+            releaseProcessNetworkBinding(boundNetworkGeneration.get())
+        }
     }
 
     internal fun currentRegEpoch(accountId: Long): Int = regEpoch[accountId] ?: 0
@@ -352,7 +380,10 @@ object SipEngine {
                     uaConfig.apply {
                         // Real app version from the build (was a hardcoded "Ringiva/2.0").
                         userAgent = "Ringiva/${BuildConfig.VERSION_NAME} (Android; Kotlin)"
-                        maxCalls = 4
+                        // FIX (1.1.25, R-04): one live call + one
+                        // being busy-rejected is all the single call
+                        // UI can own; 4 let orphaned calls pile up.
+                        maxCalls = 2
                         // FIX (1.1.23, DialDuo 5363a0d): NO endpoint
                         // STUN servers here. PJSIP probes uaConfig
                         // STUN servers synchronously during libInit(),
@@ -558,6 +589,29 @@ object SipEngine {
         }
 
         try {
+            // FIX (1.1.25, m-10): create + pin the transport BEFORE
+            // deleting the old delegate. If the transport cannot be
+            // created (e.g. TLS CA bundle unavailable), fail honestly
+            // and keep the last-good delegate — the old code left the
+            // account unpinned and PJSIP could register it over a
+            // different (plaintext) transport.
+            val tpId = transportManager.createTransport(ep, acc.transport, appContext) { msg, isErr ->
+                SipLogger.log(TAG, msg, isErr)
+            }
+            if (tpId < 0) {
+                val msg = "Could not create ${acc.transport.uppercase()} transport — account not registered."
+                lastCallError = msg
+                SipLogger.log(TAG, "addAccount ${acc.id}: $msg Keeping last-good delegate", true)
+                setAccountStatus(acc.id, "Transport Failed")
+                engineScope.launch {
+                    try {
+                        RingivaDatabase.getInstance(appContext).sipAccountDao()
+                            .updateRegistrationStatus(acc.id, "Transport Failed", msg, 0, System.currentTimeMillis())
+                    } catch (_: Throwable) {}
+                }
+                return false
+            }
+
             // Remove previous instance if existing (only now that the new
             // config is proven usable — password decrypted above).
             accountMap[acc.id]?.let { oldDelegate ->
@@ -586,15 +640,26 @@ object SipEngine {
             // ;transport=). Null = no proxy configured.
             val proxyUri = SipRegistrar.proxyUri(acc)
 
+            // FIX (1.1.25, M-22): idUri domain is the account's SIP
+            // domain when present, not the registrar host — split
+            // domain/registrar providers 403/mis-bill otherwise. For
+            // Alliance (domain == server) this is a no-op.
+            val idDomain = SipRegistrar.cleanHost(acc.sipDomain).ifBlank { cleanDomain }
+            // FIX (1.1.25, R-13): saved Advanced settings reach PJSIP
+            // via AccountConfigPolicy (expiry/keep-alive/display name),
+            // clamped, current defaults preserved.
+            val effective = app.netlify.ringiva.data.AccountConfigPolicy.effective(
+                acc, idDomain, BuildConfig.VERSION_NAME
+            )
             val acfg = AccountConfig().apply {
-                idUri = "sip:$cleanUsername@$cleanDomain"
+                idUri = effective.idUri
 
                 regConfig.registrarUri = registrarUri
 
-                regConfig.timeoutSec = 180
-                regConfig.retryIntervalSec = 30
-                regConfig.firstRetryIntervalSec = 15
-                regConfig.delayBeforeRefreshSec = 90
+                regConfig.timeoutSec = effective.timeoutSec
+                regConfig.retryIntervalSec = effective.retryIntervalSec
+                regConfig.firstRetryIntervalSec = effective.firstRetryIntervalSec
+                regConfig.delayBeforeRefreshSec = effective.delayBeforeRefreshSec
 
                 try {
                     // FIX (1.1.17, DialDuo parity): do NOT use STUN for SIP
@@ -605,32 +670,52 @@ object SipEngine {
                     // contactRewrite instead, exactly as DialDuo does.
                     natConfig.sipStunUse = pjsua_stun_use.PJSUA_STUN_USE_DISABLED
                     natConfig.sipOutboundUse = 0
-                    natConfig.udpKaIntervalSec = 15L
+                    natConfig.udpKaIntervalSec = effective.udpKeepAliveIntervalSec
                     natConfig.contactRewriteUse = 1
                     natConfig.contactUseSrcPort = 1
                     natConfig.viaRewriteUse = 1
                     natConfig.sdpNatRewriteUse = 1
                     // FIX (1.1.23): wire the account's ICE/TURN fields,
                     // which were stored but never reached PJSIP.
-                    // OPT-IN ONLY, so existing accounts are untouched:
-                    // iceEnabled defaults false and turnServer defaults
-                    // blank, and in that state nothing here runs — the
-                    // engine keeps exactly today's behaviour (including
-                    // pjsua's own ICE default, whatever it is on this
-                    // build). Only an account that explicitly enables
-                    // ICE or names a TURN server gets them applied.
-                    // mediaStunUse is deliberately left at the pjsua
-                    // default: endpoint STUN servers are already
-                    // configured and media NAT behaviour must not change
-                    // in this build. SRTP has no account field, so
-                    // mediaConfig.srtpUse also stays at its default.
-                    if (acc.iceEnabled) {
-                        natConfig.iceEnabled = true
+                    // FIX (1.1.25, M-18): ICE is set explicitly both
+                    // ways (the old code only ever set true, so an
+                    // account that once enabled ICE could never turn
+                    // it off), media STUN follows ICE, and TURN is
+                    // validated + given its real connection type.
+                    // Naming a TURN server is an explicit opt-in to
+                    // relayed media, which in PJSIP requires ICE, so
+                    // it implies ICE on. An invalid TURN value disables
+                    // TURN honestly (logged) instead of breaking calls.
+                    // No credential UI exists, so TURN username/
+                    // password stay unset — an authenticated TURN
+                    // server will refuse allocation, visibly in logs,
+                    // never silently pretend to relay.
+                    val turnRaw = acc.turnServer.trim()
+                    val turn = if (turnRaw.isBlank()) null else TurnServerPolicy.parse(turnRaw)
+                    if (turnRaw.isNotBlank() && turn == null) {
+                        SipLogger.log(
+                            TAG,
+                            "addAccount ${acc.id}: invalid TURN server value; TURN disabled",
+                            true
+                        )
                     }
-                    val turnServer = acc.turnServer.trim()
-                    if (turnServer.isNotBlank()) {
+                    val iceOn = acc.iceEnabled || turn != null
+                    natConfig.iceEnabled = iceOn
+                    natConfig.mediaStunUse = if (iceOn) {
+                        pjsua_stun_use.PJSUA_STUN_USE_DEFAULT
+                    } else {
+                        pjsua_stun_use.PJSUA_STUN_USE_DISABLED
+                    }
+                    if (turn != null) {
                         natConfig.turnEnabled = true
-                        natConfig.turnServer = turnServer
+                        natConfig.turnServer = "${turn.host}:${turn.port}"
+                        natConfig.turnConnType = when (turn.transport) {
+                            "tcp" -> pj_turn_tp_type.PJ_TURN_TP_TCP
+                            "tls" -> pj_turn_tp_type.PJ_TURN_TP_TLS
+                            else -> pj_turn_tp_type.PJ_TURN_TP_UDP
+                        }
+                    } else {
+                        natConfig.turnEnabled = false
                     }
                 } catch (_: Throwable) {}
 
@@ -642,15 +727,11 @@ object SipEngine {
                     sipConfig.proxies.add(proxyUri)
                 }
 
-                transportManager.createTransport(ep, acc.transport) { msg, isErr ->
-                    SipLogger.log(TAG, msg, isErr)
-                }
-                // FIX (1.1.17, DialDuo parity): pin the account to the
-                // transport just created, instead of letting PJSIP pick
+                // Pin the account to its transport (created and
+                // verified above, m-10) instead of letting PJSIP pick
                 // one (wrong pick = REGISTER out over TCP/TLS to a
                 // UDP-only server, i.e. no response at all).
-                val tpId = transportManager.transportIdFor(acc.transport)
-                if (tpId >= 0) sipConfig.transportId = tpId
+                sipConfig.transportId = tpId
             }
 
             val delegate = SipAccountDelegate(
@@ -831,8 +912,11 @@ object SipEngine {
     fun reconnectOnNetworkChange(network: Network? = null) {
         runOnPjsipThread {
             registerCurrentThreadEx()
-            if (_activeCall.value != null) {
-                SipLogger.log(TAG, "reconnectOnNetworkChange: call active, using handleIpChange instead of full rebuild", false)
+            // FIX (1.1.25, R-05): guard ringing calls too — the old
+            // guard covered only the active call, so a network switch
+            // while ringing deleted the account under the INVITE.
+            if (_activeCall.value != null || _incomingCall.value != null) {
+                SipLogger.log(TAG, "reconnectOnNetworkChange: call live/ringing, using handleIpChange instead of full rebuild", false)
                 handleIpChangeLocked()
                 return@runOnPjsipThread
             }
@@ -864,9 +948,23 @@ object SipEngine {
                     false
                 }
             } else false
+            // FIX (1.1.25, R-05): hold the binding until registration
+            // answers (recordRegEvent releases it) or a 15 s timeout,
+            // instead of unbinding in a finally before the async
+            // REGISTER egresses on the new interface.
+            val bindGeneration = if (boundToNetwork) {
+                processBoundToNetwork = true
+                val gen = boundNetworkGeneration.incrementAndGet()
+                engineScope.launch {
+                    delay(15_000L)
+                    releaseProcessNetworkBinding(gen)
+                }
+                gen
+            } else -1
             try {
-                transportManager.closeTransports(ep) { msg, isErr -> SipLogger.log(TAG, msg, isErr) }
-                transportManager.recreateTransports(ep) { msg, isErr -> SipLogger.log(TAG, msg, isErr) }
+                transportManager.recreateTransports(ep, appContext) { msg, isErr ->
+                    SipLogger.log(TAG, msg, isErr)
+                }
                 savedConfigs.forEach { config ->
                     try {
                         addAccountOnPjsipThread(config)
@@ -874,12 +972,13 @@ object SipEngine {
                         SipLogger.log(TAG, "Failed to re-add account ${config.id} after network change: ${e.message}", true)
                     }
                 }
-            } finally {
-                if (boundToNetwork && cm != null) {
-                    try {
-                        cm.bindProcessToNetwork(null)
-                    } catch (_: Throwable) {}
+                if (savedConfigs.isEmpty() && bindGeneration >= 0) {
+                    // Nothing will register: do not hold the binding.
+                    releaseProcessNetworkBinding(bindGeneration)
                 }
+            } catch (e: Throwable) {
+                SipLogger.log(TAG, "reconnectOnNetworkChange rebuild failed: ${e.message}", true)
+                if (bindGeneration >= 0) releaseProcessNetworkBinding(bindGeneration)
             }
         }
     }
@@ -906,6 +1005,57 @@ object SipEngine {
                     acc.setRegistration(true)
                 } catch (e: Throwable) {
                     SipLogger.log(TAG, "handleIpChange: re-register failed: ${e.message}", true)
+                }
+            }
+            // FIX (1.1.25, R-06): a mid-call network switch must
+            // re-INVITE with the new contact/SDP — re-registering and
+            // rebuilding the local bridge alone left the remote
+            // sending RTP to the dead IP (one-way/no audio while the
+            // UI showed Connected). Confirmed, non-held calls get a
+            // re-INVITE with UPDATE_CONTACT; if the SBC rejects the
+            // re-INVITE, an UPDATE is tried; if both fail the call is
+            // kept (never torn down) and the failure is logged
+            // honestly. Held calls skip: their unhold re-INVITE
+            // renegotiates with the then-current address.
+            val liveSession = _activeCall.value
+            if (liveSession != null && liveSession.state == CallState.CONNECTED &&
+                !liveSession.isOnHold
+            ) {
+                val liveCallId = liveSession.callId.toIntOrNull()
+                val liveCall = liveCallId?.let { callMap[it] }
+                if (liveCall != null) {
+                    val reinvited = try {
+                        val prm = CallOpParam(true).apply {
+                            opt.flag = pjsua_call_flag.PJSUA_CALL_UPDATE_CONTACT
+                                .swigValue().toLong()
+                        }
+                        liveCall.reinvite(prm)
+                        SipLogger.log(TAG, "handleIpChange: re-INVITE sent for callId=$liveCallId", false)
+                        true
+                    } catch (e: Throwable) {
+                        SipLogger.log(TAG, "handleIpChange: re-INVITE failed for callId=$liveCallId: ${e.message}; trying UPDATE", true)
+                        false
+                    }
+                    if (!reinvited) {
+                        try {
+                            val prm = CallOpParam(true).apply {
+                                opt.flag = pjsua_call_flag.PJSUA_CALL_UPDATE_CONTACT
+                                    .swigValue().toLong()
+                            }
+                            liveCall.update(prm)
+                            SipLogger.log(TAG, "handleIpChange: UPDATE sent for callId=$liveCallId", false)
+                        } catch (e: Throwable) {
+                            SipLogger.log(
+                                TAG,
+                                "handleIpChange: UPDATE also failed for callId=$liveCallId: ${e.message}; " +
+                                    "call kept, media may stay one-way until renegotiation",
+                                true
+                            )
+                            lastCallError =
+                                "Network changed during the call and the server refused " +
+                                    "renegotiation; audio may be one-way."
+                        }
+                    }
                 }
             }
             // Re-establish media for any in-progress call. Final
@@ -1081,7 +1231,32 @@ object SipEngine {
             return false
         }
 
-        val chosenAcc = account ?: accountConfigs.values.firstOrNull() ?: run {
+        // FIX (1.1.25, R-04): dialling during a live/ringing call
+        // orphaned the first call exactly like a second INVITE did.
+        if (!CallBusyPolicy.canStartOutgoing(
+                _activeCall.value?.callId, _incomingCall.value?.callId
+            )
+        ) {
+            SipLogger.log(TAG, "[OUTGOING-CALL-FLOW] Refused: another call is in progress", true)
+            lastCallError = "Another call is in progress. End it before dialling."
+            return false
+        }
+        // Buffered DTMF belongs to the previous call, never this one.
+        SipAudioController.clearPendingDtmf()
+
+        // FIX (1.1.25, M-22): default-account-first fallback. The
+        // Telecom path passes no account, so the old
+        // ConcurrentHashMap-first pick could send a system-dialer
+        // call out on the wrong account/number.
+        val chosenAcc = account ?: run {
+            val choiceId = OutgoingAccountPolicy.chooseId(
+                explicitId = null,
+                choices = accountConfigs.values.map {
+                    OutgoingAccountChoice(it.id, it.isDefault, it.isEnabled)
+                }
+            )
+            choiceId?.let { accountConfigs[it] }
+        } ?: run {
             SipLogger.log(TAG, "[OUTGOING-CALL-FLOW-ERR] Cannot place call: No SIP account configured in accountConfigs. Total: ${accountConfigs.size}", true)
             lastCallError = "No SIP account found. Please configure your SIP account in Settings -> SIP Accounts."
             return false
@@ -1093,9 +1268,12 @@ object SipEngine {
         // stripped (history stores display-formatted numbers like
         // "+91 97756 63225"), explicit URI passthrough, plain numbers
         // addressed to the single-resolver registrar host (FIX 1.1.17).
-        val destinationUri = SipDialPolicy.formatDialUri(
-            dest, SipRegistrar.resolveRegistrarHost(chosenAcc)
-        )
+        // FIX (1.1.25, M-22): plain numbers are addressed to the
+        // account's SIP domain when present (registrar host is only
+        // the fallback), matching the idUri domain.
+        val dialHost = SipRegistrar.cleanHost(chosenAcc.sipDomain)
+            .ifBlank { SipRegistrar.resolveRegistrarHost(chosenAcc) }
+        val destinationUri = SipDialPolicy.formatDialUri(dest, dialHost)
         if (!SipDialPolicy.hasDialableUserPart(destinationUri)) {
             SipLogger.log(TAG, "[OUTGOING-CALL-FLOW-ERR] Destination has no dialable user part: '$destinationUri'", true)
             lastCallError = "Please enter a valid phone number or SIP URI."
@@ -1268,6 +1446,15 @@ object SipEngine {
     fun answerIncomingCall() {
         val incoming = _incomingCall.value ?: return
         val callIdInt = incoming.callId.toIntOrNull() ?: return
+        // FIX (1.1.25, R-04): never overwrite a live active session
+        // by answering (second calls are busy-rejected at INVITE
+        // time; this is defence in depth).
+        val active = _activeCall.value
+        if (active != null && active.callId != incoming.callId) {
+            SipLogger.log(TAG, "answerIncomingCall refused: call ${active.callId} already active", true)
+            lastCallError = "Another call is in progress."
+            return
+        }
         SipLogger.log(TAG, "answerIncomingCall: callId=$callIdInt")
 
         runOnPjsipThread {
@@ -1304,7 +1491,10 @@ object SipEngine {
     }
 
     fun rejectIncomingCall() {
-        val incoming = _incomingCall.value ?: lastActiveSessionForHistory
+        // FIX (1.1.25, m-10): reject only the current ringing
+        // session. The lastActiveSessionForHistory fallback could
+        // write a Rejected record for a stale prior call.
+        val incoming = _incomingCall.value
         if (incoming != null) {
             val key = "${incoming.callId}-${incoming.startTimeMs}"
             if (recordedCallHistoryKeys.add(key)) {
@@ -1400,63 +1590,114 @@ object SipEngine {
         _incomingCall.value = null
     }
 
+    /**
+     * Absolute mute set (FIX 1.1.25, R-02): system/Bluetooth/car
+     * mute and the in-app button all land here with a desired state,
+     * never a toggle that can invert against another surface.
+     */
+    fun setMuteAbsolute(muted: Boolean) {
+        updateActiveCallSession { it.copy(isMuted = muted) }
+        // A system/BT mute tapped while still ringing must survive
+        // the answer (the connected session is copied from the
+        // incoming one).
+        _incomingCall.update { current -> current?.copy(isMuted = muted) }
+        SipAudioController.setMute(muted)
+    }
+
     fun toggleMute(): Boolean {
-        val current = _activeCall.value?.isMuted ?: false
-        val newMute = !current
+        val newMute = !(_activeCall.value?.isMuted ?: false)
         // Optimistic UI: show the new state on this tap, immediately.
-        // Before this, the button only changed colour after the PJSIP
-        // round-trip (call.info + level adjust on the worker thread),
-        // so the tap looked late. The engine confirms it below, and
-        // SipAudioController reverts this if the engine call fails.
-        updateActiveCallSession { it.copy(isMuted = newMute) }
-        SipAudioController.setMute(newMute)
+        // The engine confirms it below, and SipAudioController
+        // reverts this if the engine call fails.
+        setMuteAbsolute(newMute)
         return newMute
     }
 
+    /** Returns the ACHIEVED speaker state (M-19), not the request. */
     fun toggleSpeaker(): Boolean {
         val current = _activeCall.value?.isSpeakerOn ?: false
         val newSpeaker = !current
-        audioRouter?.routeAudioToSpeaker(newSpeaker)
-        return newSpeaker
+        val ok = audioRouter?.routeAudioToSpeaker(newSpeaker) ?: false
+        return if (ok) newSpeaker else current
+    }
+
+    /** Absolute hold set (FIX 1.1.25, M-20) — Telecom onHold/onUnhold
+     *  and the in-app button share this; neither toggles. */
+    fun setHoldAbsolute(hold: Boolean) {
+        updateActiveCallSession { it.copy(isOnHold = hold) }
+        SipAudioController.setHold(hold)
     }
 
     fun toggleHold(): Boolean {
-        val current = _activeCall.value?.isOnHold ?: false
-        val newHold = !current
-        // Optimistic UI, same as toggleMute: the button shows the new
-        // state on the tap, and SipAudioController reverts it if the
-        // engine call fails.
-        updateActiveCallSession { it.copy(isOnHold = newHold) }
-        SipAudioController.setHold(newHold)
+        val newHold = !(_activeCall.value?.isOnHold ?: false)
+        setHoldAbsolute(newHold)
         return newHold
     }
 
+    /** Returns the ACHIEVED Bluetooth state (M-19), not the request. */
     fun toggleBluetooth(): Boolean {
         val current = _activeCall.value?.isBluetoothOn ?: false
         val newBt = !current
-        if (newBt) {
-            audioRouter?.routeAudioToBluetooth()
+        val ok = if (newBt) {
+            audioRouter?.routeAudioToBluetooth() ?: false
         } else {
-            audioRouter?.routeAudioToEarpiece()
+            audioRouter?.routeAudioToEarpiece() ?: false
         }
-        return newBt
+        return if (ok) newBt else current
     }
 
     fun sendDtmf(digit: Char) {
         SipAudioController.dialDtmf(digit.toString())
     }
 
+    /**
+     * Blind transfer (FIX 1.1.25, M-17). The target is built through
+     * the same dial policy as outgoing calls (bare number gets the
+     * account domain; sip:/sips:/user@host pass through correctly —
+     * the old builder made `sip:sips:...` and domain-less targets).
+     * Returns true when the REFER was SENT; the real outcome arrives
+     * in [onTransferStatus] — sending is never reported as completed.
+     *
+     * Attended transfer needs a second established call leg for
+     * xferReplaces; Ringiva's single-call UI (and the R-04 busy
+     * guard) means that leg cannot exist, so an attended request
+     * fails honestly instead of silently doing a blind transfer.
+     * The dialog's Attended switch is UI-owned and must be removed
+     * or disabled there (reported to the parent).
+     */
     fun transferCall(targetUri: String, isAttended: Boolean = false): Boolean {
-        // isAttended is accepted for API compatibility; only blind transfer is
-        // implemented (as before) — it is not used to claim success.
-        val callIdInt = _activeCall.value?.callId?.toIntOrNull() ?: run {
+        val session = _activeCall.value ?: run {
             lastCallError = "No active call to transfer."
             SipLogger.log(TAG, "transferCall failed: no active call", true)
+            return false
+        }
+        val callIdInt = session.callId.toIntOrNull() ?: run {
+            lastCallError = "No active call to transfer."
+            return false
+        }
+        if (isAttended) {
+            lastCallError =
+                "Attended transfer is not available. Use blind transfer."
+            SipLogger.log(TAG, "transferCall: attended requested but no second call leg exists", true)
             return false
         }
         val dest = targetUri.trim()
         if (dest.isBlank()) {
             lastCallError = "Enter a transfer target."
+            return false
+        }
+        val account = accountConfigs.values.firstOrNull {
+            it.accountName == session.accountName
+        } ?: accountConfigs.values.firstOrNull { it.isDefault }
+            ?: accountConfigs.values.firstOrNull()
+        val dialHost = account?.let {
+            SipRegistrar.cleanHost(it.sipDomain)
+                .ifBlank { SipRegistrar.resolveRegistrarHost(it) }
+        } ?: ""
+        val target = SipDialPolicy.formatDialUri(dest, dialHost)
+        if (!SipDialPolicy.hasDialableUserPart(target)) {
+            lastCallError = "Enter a valid transfer target."
+            SipLogger.log(TAG, "transferCall failed: undialable target '$target'", true)
             return false
         }
         return runOnPjsipThreadAndWait {
@@ -1468,9 +1709,9 @@ object SipEngine {
             }
             try {
                 val prm = CallOpParam(true)
-                val target = if (dest.startsWith("sip:")) dest else "sip:$dest"
                 call.xfer(target, prm)
-                SipLogger.log(TAG, "Call transferred to $target")
+                updateActiveCallSession { it.copy(state = CallState.TRANSFERRING) }
+                SipLogger.log(TAG, "Transfer REFER sent to $target (outcome via onCallTransferStatus)")
                 true
             } catch (e: Throwable) {
                 lastCallError = "Call transfer failed: ${e.message ?: "Unknown error"}"
@@ -1478,6 +1719,32 @@ object SipEngine {
                 false
             }
         } ?: false
+    }
+
+    /**
+     * Real transfer outcome from REFER NOTIFYs (M-17), forwarded by
+     * SipCallDelegate.onCallTransferStatus. 2xx = transferred (the
+     * call disconnects next); failure returns the session to
+     * CONNECTED with an honest error instead of a fake success.
+     */
+    internal fun onTransferStatus(callId: Int, code: Int, reason: String, finalNotify: Boolean) {
+        val session = _activeCall.value ?: return
+        if (session.callId.toIntOrNull() != callId) return
+        when {
+            code in 200..299 -> {
+                SipLogger.log(TAG, "Transfer succeeded for callId=$callId ($code $reason)", false)
+                lastCallError = null
+            }
+            code >= 300 -> {
+                SipLogger.log(TAG, "Transfer failed for callId=$callId ($code $reason)", true)
+                lastCallError = "Call transfer failed ($code${if (reason.isNotBlank()) " $reason" else ""})."
+                updateActiveCallSession { it.copy(state = CallState.CONNECTED) }
+            }
+            else -> {
+                // 1xx: still trying; stay TRANSFERRING.
+                SipLogger.log(TAG, "Transfer in progress for callId=$callId ($code $reason)", false)
+            }
+        }
     }
 
     fun sendDtmf(digit: String) {
@@ -1540,7 +1807,14 @@ object SipEngine {
         _incomingCall.value = session
         if (session != null) {
             lastActiveSessionForHistory = session
-            acquireIncomingWakeLock()
+            // FIX (1.1.25, M-12): a DND-silenced call must not wake
+            // the screen. The delegate already skips its acquire for
+            // silenced calls, but this unconditional acquire undid
+            // it — FULL_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP lit the
+            // display, the exact opposite of DND.
+            if (!session.isDndSilenced) {
+                acquireIncomingWakeLock()
+            }
         }
     }
 
@@ -1553,7 +1827,7 @@ object SipEngine {
         stopCallTimer()
         // Next call starts from the default route again (FIX 1.1.23).
         preferredAudioRoute = null
-        SipAudioController.clearPendingDtmf()
+        SipAudioController.clearPendingDtmf(callId)
         releaseIncomingWakeLock()
         if (::appContext.isInitialized && RecordingManager.isRecordingActive()) {
             RecordingManager.stopRecording(appContext)
@@ -1840,7 +2114,7 @@ object SipEngine {
             registerCurrentThreadEx()
             val ep = endpoint ?: return@runOnPjsipThreadAndWait null
             val disabled = try {
-                app.netlify.ringiva.data.preferences.RingivaPreferences(appContext).getDisabledCodecIds()
+                app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(appContext).getDisabledCodecIds()
             } catch (_: Throwable) {
                 emptySet()
             }
@@ -1903,7 +2177,7 @@ object SipEngine {
      * engine has never been configured.
      */
     fun isEchoCancellationEnabled(): Boolean = try {
-        app.netlify.ringiva.data.preferences.RingivaPreferences(appContext).isEchoCancellationEnabled()
+        app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(appContext).isEchoCancellationEnabled()
     } catch (_: Throwable) {
         true
     }
@@ -1974,7 +2248,7 @@ object SipEngine {
      */
     fun setEchoCancellation(enabled: Boolean) {
         try {
-            app.netlify.ringiva.data.preferences.RingivaPreferences(appContext)
+            app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(appContext)
                 .setEchoCancellationEnabled(enabled)
         } catch (_: Throwable) {}
         applyEchoCancellation()

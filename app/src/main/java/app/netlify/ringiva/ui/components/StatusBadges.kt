@@ -72,7 +72,7 @@ fun CallQualityBadge(
     modifier: Modifier = Modifier
 ) {
     val (bgColor, textColor, label) = when (rating) {
-        CallQualityRating.EXCELLENT -> Triple(RingivaGreen.copy(alpha = 0.15f), RingivaGreen, "HD Audio")
+        CallQualityRating.EXCELLENT -> Triple(RingivaGreen.copy(alpha = 0.15f), RingivaGreen, "Excellent")
         CallQualityRating.GOOD -> Triple(Color(0xFF10B981).copy(alpha = 0.15f), Color(0xFF10B981), "Good")
         CallQualityRating.FAIR -> Triple(Color(0xFFF59E0B).copy(alpha = 0.15f), Color(0xFFF59E0B), "Fair")
         CallQualityRating.POOR -> Triple(RingivaCallRed.copy(alpha = 0.15f), RingivaCallRed, "Poor")

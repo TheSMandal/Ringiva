@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import app.netlify.ringiva.audio.AudioDeviceRoute
+import app.netlify.ringiva.audio.AudioRoutingPolicy
 
 class SipAudioRouter(
     private val context: Context,
@@ -43,46 +44,40 @@ class SipAudioRouter(
         // try/catch-hardened (DialDuo d1d539e): AudioManager can throw
         // SecurityException / dead-object on some OEMs, and that must
         // never propagate into call setup.
+        // FIX (1.1.25, M-19): the decision itself is AudioRoutingPolicy
+        // (single authority, JVM-tested); this only executes it.
         try {
             requestAudioFocus()
-            when (SipEngine.preferredAudioRoute) {
-                AudioDeviceRoute.SPEAKERPHONE -> {
-                    routeAudioToSpeaker(true)
-                    return
-                }
-                AudioDeviceRoute.EARPIECE -> {
-                    routeAudioToEarpiece()
-                    return
-                }
-                AudioDeviceRoute.BLUETOOTH -> {
-                    if (!routeAudioToBluetooth()) routeAudioToEarpiece()
-                    return
-                }
-                AudioDeviceRoute.WIRED_HEADSET -> return // do not reroute
-                null -> Unit // nothing chosen: default logic below
-            }
-            // Respect a route the user already chose on the call screen
-            // (the AudioRouteManager path): if the loudspeaker is on,
-            // keep it. The session flag alone does not know about that
-            // path, so without this check a speaker switched on while the
-            // phone was still ringing was lost the moment the call was
-            // answered (routeAudioToEarpiece below). Routing only — no
-            // AEC setting, no gain change.
-            if (audioManager.isSpeakerphoneOn) {
-                routeAudioToSpeaker(true)
-                return
-            }
             val session = SipEngine.activeCall.value
-            if (session?.isSpeakerOn == true) {
-                routeAudioToSpeaker(true)
-            } else if (isBluetoothConnected()) {
-                if (!routeAudioToBluetooth()) routeAudioToEarpiece()
-            } else {
-                routeAudioToEarpiece()
+            val speakerOn = audioManager.isSpeakerphoneOn || session?.isSpeakerOn == true
+            when (AudioRoutingPolicy.defaultRoute(
+                preferred = SipEngine.preferredAudioRoute,
+                speakerOn = speakerOn,
+                bluetoothCallCapable = isBluetoothConnected()
+            )) {
+                AudioDeviceRoute.SPEAKERPHONE -> routeAudioToSpeaker(true)
+                AudioDeviceRoute.BLUETOOTH ->
+                    if (!routeAudioToBluetooth()) routeAudioToEarpiece()
+                AudioDeviceRoute.EARPIECE -> routeAudioToEarpiece()
+                AudioDeviceRoute.WIRED_HEADSET, null -> Unit // do not reroute
             }
         } catch (e: Throwable) {
             Log.w(TAG, "routeAudioToDefault failed: ${e.message}")
         }
+    }
+
+    /**
+     * FIX (1.1.25, M-19): routing must never force-unmute. The old
+     * code set isMicrophoneMute=false on every route change, which
+     * would have inverted a system/Bluetooth mute (R-02) the moment
+     * the route moved. The system mic state now mirrors the session
+     * mute flag instead.
+     */
+    private fun mirrorSystemMicMute() {
+        try {
+            audioManager.isMicrophoneMute =
+                SipEngine.activeCall.value?.isMuted == true
+        } catch (_: Throwable) {}
     }
 
     /** Routes to earpiece; returns the real setCommunicationDevice
@@ -91,7 +86,7 @@ class SipAudioRouter(
     fun routeAudioToEarpiece(): Boolean {
         return try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isMicrophoneMute = false
+            mirrorSystemMicMute()
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
 
@@ -121,7 +116,7 @@ class SipAudioRouter(
     fun routeAudioToSpeaker(on: Boolean): Boolean {
         return try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isMicrophoneMute = false
+            mirrorSystemMicMute()
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = on
 
@@ -153,7 +148,7 @@ class SipAudioRouter(
     fun routeAudioToBluetooth(): Boolean {
         return try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager.isMicrophoneMute = false
+            mirrorSystemMicMute()
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
 
@@ -179,6 +174,29 @@ class SipAudioRouter(
         }
     }
 
+    /**
+     * FIX (1.1.25, m-11): focus changes were only logged, so a
+     * competing call/app fought the SIP audio. Safest standard
+     * choice (recorded): permanent/transient focus loss puts the
+     * SIP call on hold (AudioFocusPolicy); duck is ignored; regaining
+     * focus never auto-unholds — the user resumes explicitly, so
+     * audio never restarts by surprise.
+     */
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        Log.d(TAG, "Audio focus changed: $focusChange")
+        val session = SipEngine.activeCall.value
+        val action = AudioFocusPolicy.decide(
+            focusChange = focusChange,
+            hasActiveCall = session != null &&
+                session.state == CallState.CONNECTED,
+            isOnHold = session?.isOnHold == true
+        )
+        if (action == AudioFocusAction.HOLD_CALL) {
+            Log.w(TAG, "Audio focus lost ($focusChange): holding SIP call")
+            SipEngine.setHoldAbsolute(true)
+        }
+    }
+
     fun requestAudioFocus() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -190,16 +208,19 @@ class SipAudioRouter(
                     audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                         .setAudioAttributes(attributes)
                         .setAcceptsDelayedFocusGain(true)
-                        .setOnAudioFocusChangeListener { focusChange ->
-                            Log.d(TAG, "Audio focus changed: $focusChange")
-                        }
+                        .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
                         .build()
                 }
-                audioFocusRequest?.let { audioManager.requestAudioFocus(it) }
+                audioFocusRequest?.let {
+                    val result = audioManager.requestAudioFocus(it)
+                    if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        Log.w(TAG, "requestAudioFocus not granted: $result")
+                    }
+                }
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.requestAudioFocus(
-                    null,
+                    focusChangeListener,
                     AudioManager.STREAM_VOICE_CALL,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
                 )
@@ -250,7 +271,7 @@ class SipAudioRouter(
                 audioFocusRequest = null
             } else {
                 @Suppress("DEPRECATION")
-                audioManager.abandonAudioFocus(null)
+                audioManager.abandonAudioFocus(focusChangeListener)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "restoreAudio failed: ${e.message}")

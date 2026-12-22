@@ -30,6 +30,35 @@ class VoipCallService : Service() {
     private lateinit var audioRouteManager: AudioRouteManager
     private var hasCallStarted = false
 
+    // FIX (1.1.25, audit M-33): latest start id, so finishService()
+    // stops only this start — a bare stopSelf() could kill a newer
+    // queued start (e.g. a second call arriving as the first ends).
+    @Volatile
+    private var latestStartId: Int = -1
+
+    // FIX (1.1.25, audit m-14): the per-second tick reads the
+    // notification switches straight from SharedPreferences (Android
+    // caches the instance) instead of constructing a whole
+    // RingivaPreferences — which reloads every config — each second.
+    // Reads stay fresh, so a switch flip takes effect at once.
+    // Ringtone/DND config is read once per incoming call and still
+    // goes through a fresh RingivaPreferences, as before.
+    private val sharedPrefs by lazy {
+        getSharedPreferences("ringiva_prefs", MODE_PRIVATE)
+    }
+
+    // FIX (1.1.25, audit m-14): key of the last active-call
+    // notification actually posted; an unchanged tick does not
+    // rebuild/repost it.
+    private var lastActiveNotificationKey: String? = null
+
+    // FIX (1.1.25, audit M-33): this instance's own silence hook, so
+    // onDestroy only clears the shared hook if it still owns it (a
+    // newer service instance may have replaced it).
+    private val mySilenceHook: () -> Unit = {
+        if (::ringtonePlayer.isInitialized) ringtonePlayer.stopRinging()
+    }
+
     // Call id the full-screen incoming UI was already launched for, so
     // the incoming collector and the ACTION_INCOMING_CALL start do not
     // launch MainActivity twice for the same call. Reset when the call
@@ -63,12 +92,19 @@ class VoipCallService : Service() {
                 silenceRingerHook?.invoke()
             } catch (_: Throwable) {}
         }
-        const val CHANNEL_INCOMING_CALLS = "voiphone_incoming_calls"
-        const val CHANNEL_ACTIVE_CALL = "voiphone_active_call"
+        // FIX (1.1.25, audit M-33): channel ids bumped (_v2) because
+        // a channel's lock-screen visibility cannot be changed after
+        // creation — the old channels were VISIBILITY_PUBLIC, exposing
+        // caller name/number on the lock screen. The new channels are
+        // VISIBILITY_PRIVATE with a public version showing only the
+        // app name (safest standard for a dialer). Display names are
+        // unchanged; only per-channel user tweaks reset once.
+        const val CHANNEL_INCOMING_CALLS = "voiphone_incoming_calls_v2"
+        const val CHANNEL_ACTIVE_CALL = "voiphone_active_call_v2"
         // DND-silenced incoming calls: low importance, no sound, no
         // vibration, no full-screen intent — the call waits quietly in
         // the shade until the user answers or it becomes a Missed call.
-        const val CHANNEL_SILENT_CALLS = "voiphone_silent_calls"
+        const val CHANNEL_SILENT_CALLS = "voiphone_silent_calls_v2"
         const val NOTIFICATION_ID_CALL = 1001
 
         // FIX (1.1.19): set by the start helpers — whether this start
@@ -87,6 +123,10 @@ class VoipCallService : Service() {
         const val ACTION_HANGUP = "app.netlify.ringiva.action.HANGUP"
         const val ACTION_MUTE = "app.netlify.ringiva.action.MUTE"
         const val ACTION_SPEAKER = "app.netlify.ringiva.action.SPEAKER"
+        // Absolute target state carried by the notification
+        // Mute/Speaker actions (m-04) — set, never blind-toggle.
+        const val EXTRA_TARGET_MUTED = "app.netlify.ringiva.EXTRA_TARGET_MUTED"
+        const val EXTRA_TARGET_SPEAKER = "app.netlify.ringiva.EXTRA_TARGET_SPEAKER"
 
         /**
          * FIX (1.1.19): how the call service is started depends on the
@@ -148,7 +188,7 @@ class VoipCallService : Service() {
             // notification is ON (default). When OFF the service runs
             // in the background with no notification at all.
             val wantForeground = try {
-                app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+                app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(context)
                     .notificationConfig.value.activeCall
             } catch (_: Throwable) {
                 true
@@ -181,7 +221,7 @@ class VoipCallService : Service() {
             // call still arrives via the direct overlay launch and
             // the Telecom report (both independent of notifications).
             val wantForeground = try {
-                val cfg = app.netlify.ringiva.data.preferences.RingivaPreferences(context)
+                val cfg = app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(context)
                     .notificationConfig.value
                 if (silenced) cfg.silencedCall else cfg.incomingCall
             } catch (_: Throwable) {
@@ -195,7 +235,7 @@ class VoipCallService : Service() {
         super.onCreate()
         sipEngine = SipEngine.getInstance(this)
         ringtonePlayer = RingtonePlayer(this)
-        silenceRingerHook = { ringtonePlayer.stopRinging() }
+        silenceRingerHook = mySilenceHook
         audioRouteManager = AudioRouteManager(this)
         createNotificationChannels()
 
@@ -209,11 +249,17 @@ class VoipCallService : Service() {
         observeCallStates()
     }
 
-    /** Fresh read of the Settings → Notifications switches. */
+    /** Fresh read of the Settings → Notifications switches (same
+     *  keys RingivaPreferences.loadNotificationConfig reads), without
+     *  constructing RingivaPreferences on every tick (m-14). */
     private fun notificationConfig(): app.netlify.ringiva.data.NotificationConfig {
         return try {
-            app.netlify.ringiva.data.preferences.RingivaPreferences(this)
-                .notificationConfig.value
+            app.netlify.ringiva.data.NotificationConfig(
+                incomingCall = sharedPrefs.getBoolean("notif_incoming", true),
+                activeCall = sharedPrefs.getBoolean("notif_active", true),
+                silencedCall = sharedPrefs.getBoolean("notif_silenced", true),
+                backgroundService = sharedPrefs.getBoolean("notif_service", true)
+            )
         } catch (_: Throwable) {
             app.netlify.ringiva.data.NotificationConfig()
         }
@@ -247,6 +293,19 @@ class VoipCallService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
             .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .build()
+    }
+
+    /** Lock-screen-safe public version of a call notification: app
+     *  name and call kind only, never the caller's name or number
+     *  (M-33). */
+    private fun publicCallVersion(channelId: String, text: String): Notification {
+        return NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Ringiva")
+            .setContentText(text)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
             .build()
     }
 
@@ -256,16 +315,13 @@ class VoipCallService : Service() {
                 // ALWAYS use FOREGROUND_SERVICE_TYPE_PHONE_CALL for VoipCallService
                 // (FOREGROUND_SERVICE_TYPE_MICROPHONE triggers SecurityException on Android 14+ if not in foreground)
                 val fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                try {
-                    startForeground(NOTIFICATION_ID_CALL, notif, fgsType)
-                } catch (secEx: Throwable) {
-                    Log.w(TAG, "startForeground with type $fgsType failed, falling back: ${secEx.message}")
-                    try {
-                        startForeground(NOTIFICATION_ID_CALL, notif)
-                    } catch (fallbackEx: Throwable) {
-                        Log.e(TAG, "Absolute startForeground failure", fallbackEx)
-                    }
-                }
+                // FIX (1.1.25, audit M-32): no typeless retry — on
+                // Android 14+ (targetSdk 36) it can throw for a
+                // service whose manifest declares a type, and the
+                // system kills a never-foregrounded FGS start anyway.
+                // The call itself continues in the engine; only the
+                // notification is missing, and that is logged honestly.
+                startForeground(NOTIFICATION_ID_CALL, notif, fgsType)
             } else {
                 startForeground(NOTIFICATION_ID_CALL, notif)
             }
@@ -285,7 +341,7 @@ class VoipCallService : Service() {
             ).apply {
                 description = "High priority full-screen alerts for incoming SIP VoIP calls"
                 enableVibration(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(callChannel)
 
@@ -296,6 +352,7 @@ class VoipCallService : Service() {
             ).apply {
                 description = "Ongoing active call controls and duration"
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(activeChannel)
 
@@ -308,7 +365,7 @@ class VoipCallService : Service() {
                 enableVibration(false)
                 setSound(null, null)
                 setShowBadge(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(silentChannel)
         }
@@ -356,7 +413,7 @@ class VoipCallService : Service() {
      */
     private fun ringIncomingCallSound() {
         try {
-            val prefs = app.netlify.ringiva.data.preferences.RingivaPreferences(applicationContext)
+            val prefs = app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(applicationContext)
             val uri = app.netlify.ringiva.audio.resolveRingtoneUri(
                 applicationContext, prefs.ringtoneConfig.value
             )
@@ -387,7 +444,7 @@ class VoipCallService : Service() {
      */
     private fun ringDndSilencedSound() {
         try {
-            val prefs = app.netlify.ringiva.data.preferences.RingivaPreferences(applicationContext)
+            val prefs = app.netlify.ringiva.data.preferences.RingivaPreferences.getInstance(applicationContext)
             val dnd = prefs.dndConfig.value
             if (dnd.silenceRingtone && dnd.silenceVibration) return
             if (!dnd.silenceRingtone) {
@@ -396,9 +453,14 @@ class VoipCallService : Service() {
                 )
                 if (uri != null) {
                     ringtonePlayer.startRinging(uri.toString(), withVibration = !dnd.silenceVibration)
-                } else {
-                    ringtonePlayer.startRinging(withVibration = !dnd.silenceVibration)
+                } else if (!dnd.silenceVibration) {
+                    // FIX (1.1.25, audit M-11): the user picked Silent
+                    // (null URI) — vibration only. The old code fell
+                    // into startRinging() and rang the unpicked phone
+                    // default tone during DND.
+                    ringtonePlayer.startVibrationOnly()
                 }
+                // Silent + vibration silenced: nothing at all.
             } else {
                 ringtonePlayer.startVibrationOnly()
             }
@@ -463,20 +525,34 @@ class VoipCallService : Service() {
                         audioStartedForCallId = active.callId
                         audioRouteManager.startCallAudio()
                     }
-                    val notif = buildActiveCallNotification(
-                        name = active.remoteName,
-                        number = active.remoteNumber,
-                        duration = active.durationSeconds,
-                        isMuted = active.isMuted
-                    )
                     // FIX (1.1.19): post the active-call notification
                     // only when its switch is ON. When OFF, drop any
                     // foreground notification — a stale incoming
                     // notification must not linger with a live Decline
                     // action that would end this call.
+                    // FIX (1.1.25, audit m-14): build/repost only when
+                    // something shown actually changed (the timer tick
+                    // alone changes the duration text once a second;
+                    // duplicate emissions no longer rebuild anything).
                     if (notificationConfig().activeCall) {
-                        safeStartForeground(notif, true)
+                        val key = "${active.callId}|${active.remoteName}|" +
+                            "${active.remoteNumber}|${active.durationSeconds}|" +
+                            "${active.isMuted}|${active.isSpeakerOn}"
+                        if (key != lastActiveNotificationKey) {
+                            lastActiveNotificationKey = key
+                            safeStartForeground(
+                                buildActiveCallNotification(
+                                    name = active.remoteName,
+                                    number = active.remoteNumber,
+                                    duration = active.durationSeconds,
+                                    isMuted = active.isMuted,
+                                    isSpeakerOn = active.isSpeakerOn
+                                ),
+                                true
+                            )
+                        }
                     } else {
+                        lastActiveNotificationKey = null
                         dropForegroundNotification()
                     }
                 } else if (hasCallStarted && sipEngine.incomingCall.value == null) {
@@ -490,14 +566,30 @@ class VoipCallService : Service() {
     private fun finishService() {
         audioStartedForCallId = null
         fullScreenLaunchedForCallId = null
-        audioRouteManager.stopCallAudio()
+        // FIX (1.1.25, audit M-33): reset hasCallStarted (it was never
+        // reset, so a later collector emission could finish a fresh
+        // start) and stop only the latest start id, never a newer
+        // queued start for another call.
+        hasCallStarted = false
+        lastActiveNotificationKey = null
+        if (::audioRouteManager.isInitialized) {
+            try { audioRouteManager.stopCallAudio() } catch (_: Throwable) {}
+        }
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {}
-        stopSelf()
+        val startId = latestStartId
+        if (startId >= 0) stopSelf(startId) else stopSelf()
     }
 
+    /** True when no other call remains after an answer/reject/hangup
+     *  action, so the service may finish (M-33). When another call
+     *  exists the collectors keep the service alive for it. */
+    private fun noCallRemains(): Boolean =
+        sipEngine.activeCall.value == null && sipEngine.incomingCall.value == null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         // FIX (1.1.19): enter the foreground (with a notification) only
         // when the start helpers said so — i.e. the relevant switch is
         // ON, or Android refused a background start (minimal
@@ -584,22 +676,49 @@ class VoipCallService : Service() {
                     // lock screen (same flag as the full-screen intent).
                     putExtra(MainActivity.EXTRA_INCOMING_CALL, true)
                 }
-                startActivity(launchIntent)
+                // FIX (1.1.25, audit M-33): a background-activity-start
+                // refusal must not crash the service mid-answer; the
+                // call is answered either way and the full-screen
+                // intent / notification remains the way in.
+                try {
+                    startActivity(launchIntent)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Answer activity launch refused: ${t.message}")
+                }
             }
             ACTION_REJECT -> {
                 sipEngine.rejectIncomingCall()
                 ringtonePlayer.stopRinging()
-                finishService()
+                // FIX (1.1.25, audit M-33): finish only when no other
+                // call remains; otherwise the collectors keep this
+                // service (and its notification) for that call.
+                if (noCallRemains()) finishService()
             }
             ACTION_HANGUP -> {
                 sipEngine.endCall()
-                finishService()
+                if (noCallRemains()) finishService()
             }
             ACTION_MUTE -> {
-                sipEngine.toggleMute()
+                // FIX (1.1.25, audit m-04): notification Mute/Unmute is
+                // wired for real, as an ABSOLUTE set: the action
+                // carries the target state shown on the button, and
+                // it is applied only if the live state differs — a
+                // stale notification can never invert the mute. The
+                // session emission then rebuilds the notification, so
+                // it always agrees with the in-app button.
+                val target = intent.getBooleanExtra(EXTRA_TARGET_MUTED, true)
+                val current = sipEngine.activeCall.value?.isMuted
+                if (current != null && current != target) {
+                    sipEngine.toggleMute()
+                }
             }
             ACTION_SPEAKER -> {
-                sipEngine.toggleSpeaker()
+                // Same absolute-set rule as Mute (m-04).
+                val target = intent.getBooleanExtra(EXTRA_TARGET_SPEAKER, true)
+                val current = sipEngine.activeCall.value?.isSpeakerOn
+                if (current != null && current != target) {
+                    sipEngine.toggleSpeaker()
+                }
             }
         }
         return START_NOT_STICKY
@@ -647,7 +766,10 @@ class VoipCallService : Service() {
             .setContentText(displayText)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // FIX (1.1.25, audit M-33): lock screen shows only the
+            // public version (app name), never caller name/number.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCallVersion(CHANNEL_INCOMING_CALLS, "Incoming call"))
             .setFullScreenIntent(fullScreenPending, true)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_menu_call, "Answer", answerPending)
@@ -706,7 +828,8 @@ class VoipCallService : Service() {
             .setContentText(displayText)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCallVersion(CHANNEL_SILENT_CALLS, "Incoming call"))
             .setContentIntent(openPending)
             .setOngoing(true)
             .setSilent(true)
@@ -719,7 +842,8 @@ class VoipCallService : Service() {
         name: String,
         number: String,
         duration: Long,
-        isMuted: Boolean
+        isMuted: Boolean,
+        isSpeakerOn: Boolean = false
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -732,6 +856,29 @@ class VoipCallService : Service() {
         val hangupIntent = Intent(this, VoipCallService::class.java).apply { action = ACTION_HANGUP }
         val hangupPending = PendingIntent.getService(
             this, 3, hangupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // FIX (1.1.25, audit m-04): Mute/Speaker notification actions
+        // wired for real, in the existing notification design. Each
+        // carries the ABSOLUTE target state its label promises
+        // (Mute -> muted=true, Unmute -> false), applied only when
+        // the live state differs. Distinct request codes per target
+        // state so FLAG_UPDATE_CURRENT can never mix them up.
+        val muteIntent = Intent(this, VoipCallService::class.java).apply {
+            action = ACTION_MUTE
+            putExtra(EXTRA_TARGET_MUTED, !isMuted)
+        }
+        val mutePending = PendingIntent.getService(
+            this, if (isMuted) 5 else 4, muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val speakerIntent = Intent(this, VoipCallService::class.java).apply {
+            action = ACTION_SPEAKER
+            putExtra(EXTRA_TARGET_SPEAKER, !isSpeakerOn)
+        }
+        val speakerPending = PendingIntent.getService(
+            this, if (isSpeakerOn) 7 else 6, speakerIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -753,15 +900,37 @@ class VoipCallService : Service() {
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicCallVersion(CHANNEL_ACTIVE_CALL, "Ongoing call"))
+            .addAction(
+                if (isMuted) android.R.drawable.ic_lock_silent_mode_off
+                else android.R.drawable.ic_lock_silent_mode,
+                if (isMuted) "Unmute" else "Mute",
+                mutePending
+            )
+            .addAction(
+                android.R.drawable.stat_sys_speakerphone,
+                if (isSpeakerOn) "Earpiece" else "Speaker",
+                speakerPending
+            )
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End Call", hangupPending)
             .build()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        silenceRingerHook = null
-        ringtonePlayer.stopRinging()
-        audioRouteManager.stopCallAudio()
+        // FIX (1.1.25, audit M-33): only clear the shared silence
+        // hook if this instance still owns it, and never touch a
+        // lateinit that onCreate failed before initialising.
+        if (silenceRingerHook === mySilenceHook) {
+            silenceRingerHook = null
+        }
+        if (::ringtonePlayer.isInitialized) {
+            try { ringtonePlayer.stopRinging() } catch (_: Throwable) {}
+        }
+        if (::audioRouteManager.isInitialized) {
+            try { audioRouteManager.stopCallAudio() } catch (_: Throwable) {}
+        }
         serviceScope.cancel()
     }
 

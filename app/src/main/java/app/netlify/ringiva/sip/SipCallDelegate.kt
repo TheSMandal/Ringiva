@@ -319,6 +319,38 @@ class SipCallDelegate(
                 // at all.
                 SipEngine.applyEchoCancellation()
 
+                // FIX (1.1.25, M-20): reconcile the session hold flag
+                // from the real media state. A hold/unhold re-INVITE
+                // the server rejects fires this with the truth
+                // (ACTIVE vs LOCAL_HOLD); the optimistic tap flag must
+                // not claim held/unheld against it.
+                for (i in 0 until ci.media.size.toInt()) {
+                    val mi = ci.media.get(i)
+                    if (mi.type != pjmedia_type.PJMEDIA_TYPE_AUDIO) continue
+                    val statusName = when (mi.status) {
+                        pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE ->
+                            "PJSUA_CALL_MEDIA_ACTIVE"
+                        pjsua_call_media_status.PJSUA_CALL_MEDIA_LOCAL_HOLD ->
+                            "PJSUA_CALL_MEDIA_LOCAL_HOLD"
+                        pjsua_call_media_status.PJSUA_CALL_MEDIA_REMOTE_HOLD ->
+                            "PJSUA_CALL_MEDIA_REMOTE_HOLD"
+                        else -> null
+                    }
+                    val current = SipEngine.activeCall.value
+                    if (current != null && current.callId.toIntOrNull() == callIdEffective) {
+                        val reconciled = HoldReconcilePolicy.reconciledHold(
+                            statusName, current.isOnHold
+                        )
+                        if (reconciled != null && reconciled != current.isOnHold) {
+                            SipEngine.updateActiveCallSession {
+                                it.copy(isOnHold = reconciled)
+                            }
+                            RecordingManager.refreshCaptureGate()
+                        }
+                    }
+                    break
+                }
+
                 for (i in 0 until ci.media.size.toInt()) {
                     val mi = ci.media.get(i)
                     if (mi.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
@@ -431,6 +463,28 @@ class SipCallDelegate(
 
     override fun onCallTsxState(prm: OnCallTsxStateParam) {
         log("onCallTsxState: callId=$effectiveCallId", false)
+    }
+
+    /**
+     * FIX (1.1.25, M-17): real transfer outcome. The old code had no
+     * onCallTransferStatus at all, so sending the REFER was reported
+     * as a completed transfer even when the far end rejected it.
+     * NOTIFY status codes: 1xx = still trying, 2xx = transferred,
+     * 3xx-6xx = failed (the call stays with us).
+     */
+    override fun onCallTransferStatus(prm: OnCallTransferStatusParam) {
+        SipEngine.registerCurrentThreadEx()
+        val code = try { prm.statusCode?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
+        val reason = try { prm.reason ?: "" } catch (_: Throwable) { "" }
+        val finalNotify = try { prm.finalNotify } catch (_: Throwable) { false }
+        log(
+            "onCallTransferStatus: callId=$effectiveCallId code=$code " +
+                "reason=$reason final=$finalNotify",
+            code >= 300
+        )
+        SipEngine.onTransferStatus(effectiveCallId, code, reason, finalNotify)
+        // Keep receiving NOTIFYs until the final one.
+        try { prm.cont = !finalNotify } catch (_: Throwable) {}
     }
 
     /**

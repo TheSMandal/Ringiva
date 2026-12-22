@@ -10,8 +10,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.netlify.ringiva.BuildConfig
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -31,43 +34,97 @@ fun AddEditAccountScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var isAdvancedMode by remember { mutableStateOf(false) }
+    var isAdvancedMode by rememberSaveable { mutableStateOf(false) }
 
     // Form fields
-    var accountName by remember { mutableStateOf(accountToEdit?.accountName ?: "") }
-    var sipUsername by remember { mutableStateOf(accountToEdit?.sipUsername ?: "") }
-    var authUsername by remember { mutableStateOf(accountToEdit?.authUsername ?: "") }
-    var password by remember { mutableStateOf(if (accountToEdit != null) KeystoreHelper.decrypt(accountToEdit.passwordEncrypted) else "") }
+    var accountName by rememberSaveable { mutableStateOf(accountToEdit?.accountName ?: "") }
+    var sipUsername by rememberSaveable { mutableStateOf(accountToEdit?.sipUsername ?: "") }
+    var authUsername by rememberSaveable { mutableStateOf(accountToEdit?.authUsername ?: "") }
+    val screenContext = LocalContext.current
+    // FIX (1.1.25, M-26): unreadable stored password surfaces as an
+    // error instead of a blank field Save would overwrite.
+    val storedPassword = remember(accountToEdit?.id) {
+        accountToEdit?.let { viewModel.storedPasswordResult(it) }
+    }
+    var password by remember { mutableStateOf(storedPassword?.getOrNull() ?: "") }
+    val storedPasswordUnreadable = storedPassword?.isFailure == true
     var passwordVisible by remember { mutableStateOf(false) }
-    var sipDomain by remember { mutableStateOf(accountToEdit?.sipDomain ?: "") }
-    var registrar by remember { mutableStateOf(accountToEdit?.registrar ?: "") }
-    var sipServer by remember { mutableStateOf(accountToEdit?.sipServer ?: "") }
-    var sipPort by remember { mutableStateOf(accountToEdit?.sipPort?.toString() ?: "5060") }
+    var sipDomain by rememberSaveable { mutableStateOf(accountToEdit?.sipDomain ?: "") }
+    var registrar by rememberSaveable { mutableStateOf(accountToEdit?.registrar ?: "") }
+    var sipServer by rememberSaveable { mutableStateOf(accountToEdit?.sipServer ?: "") }
+    var sipPort by rememberSaveable { mutableStateOf(accountToEdit?.sipPort?.toString() ?: "5060") }
     // FIX (1.1.17): outbound proxy is now a visible, editable field. Before
     // this fix no UI field wrote it, so a stale proxy could steer REGISTER
     // to a dead destination while being invisible and uneditable.
-    var outboundProxy by remember { mutableStateOf(accountToEdit?.outboundProxy ?: "") }
-    var displayName by remember { mutableStateOf(accountToEdit?.displayName ?: "") }
-    var callerId by remember { mutableStateOf(accountToEdit?.callerId ?: "") }
-    var transport by remember { mutableStateOf(accountToEdit?.transport ?: "UDP") }
-    var isDefault by remember { mutableStateOf(accountToEdit?.isDefault ?: false) }
+    var outboundProxy by rememberSaveable { mutableStateOf(accountToEdit?.outboundProxy ?: "") }
+    var displayName by rememberSaveable { mutableStateOf(accountToEdit?.displayName ?: "") }
+    var callerId by rememberSaveable { mutableStateOf(accountToEdit?.callerId ?: "") }
+    var transport by rememberSaveable { mutableStateOf(accountToEdit?.transport ?: "UDP") }
+    var isDefault by rememberSaveable { mutableStateOf(accountToEdit?.isDefault ?: false) }
     // FIX (1.1.19): per-account "Stay registered" switch (default ON).
     // Before this fix there was no such option and Save hardcoded
     // isEnabled = true; the saved account was never registered by the
     // save path at all.
-    var stayRegistered by remember { mutableStateOf(accountToEdit?.isEnabled ?: true) }
+    var stayRegistered by rememberSaveable { mutableStateOf(accountToEdit?.isEnabled ?: true) }
 
     // Advanced fields
-    var regInterval by remember { mutableStateOf(accountToEdit?.regInterval?.toString() ?: "3600") }
-    var stunServer by remember { mutableStateOf(accountToEdit?.stunServer ?: "stun.l.google.com:19302") }
-    var rport by remember { mutableStateOf(accountToEdit?.rport ?: true) }
-    var keepAlive by remember { mutableStateOf(accountToEdit?.keepAlive ?: true) }
-    var dnsSrv by remember { mutableStateOf(accountToEdit?.dnsSrv ?: true) }
-    var userAgent by remember { mutableStateOf(accountToEdit?.userAgent ?: "Ringiva/1.0 (Android; Samim Mandal)") }
+    var regInterval by rememberSaveable { mutableStateOf(accountToEdit?.regInterval?.toString() ?: "3600") }
+    var stunServer by rememberSaveable { mutableStateOf(accountToEdit?.stunServer ?: "stun.l.google.com:19302") }
+    var rport by rememberSaveable { mutableStateOf(accountToEdit?.rport ?: true) }
+    var keepAlive by rememberSaveable { mutableStateOf(accountToEdit?.keepAlive ?: true) }
+    var dnsSrv by rememberSaveable { mutableStateOf(accountToEdit?.dnsSrv ?: true) }
+    var userAgent by rememberSaveable { mutableStateOf(accountToEdit?.userAgent ?: "Ringiva/${BuildConfig.VERSION_NAME} (Android; Samim Mandal)") }
 
     val isTesting by viewModel.isTestingRegistration.collectAsState()
     val testReport by viewModel.testReport.collectAsState()
     var showReportDialog by remember { mutableStateOf(false) }
+
+    // FIX (1.1.25, M-39/M-26): Save and Test build through ONE
+    // construction (hidden fields preserved, honest validation);
+    // encryption failure is reported, never a silent fallback.
+    fun buildFormAccount(): SipAccountEntity? {
+        val encrypted = KeystoreHelper.encryptResult(password).getOrElse {
+            android.widget.Toast.makeText(
+                screenContext,
+                "Password could not be saved securely. Account not saved.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return null
+        }
+        return when (val result = viewModel.buildAccountForm(
+            accountToEdit,
+            app.netlify.ringiva.data.AccountFormPolicy.FormFields(
+                accountName = accountName.ifBlank { "$sipUsername@$sipDomain" },
+                sipUsername = sipUsername,
+                authUsername = authUsername,
+                passwordEncrypted = encrypted,
+                sipDomain = sipDomain,
+                registrar = registrar,
+                sipServer = sipServer,
+                outboundProxy = outboundProxy,
+                sipPortText = sipPort,
+                displayName = displayName,
+                callerId = callerId,
+                transport = transport,
+                isDefault = isDefault,
+                isEnabled = stayRegistered,
+                regIntervalText = regInterval,
+                stunServer = stunServer,
+                rport = rport,
+                keepAlive = keepAlive,
+                dnsSrv = dnsSrv,
+                userAgent = userAgent
+            )
+        )) {
+            is app.netlify.ringiva.data.AccountFormPolicy.Result.Success -> result.account
+            is app.netlify.ringiva.data.AccountFormPolicy.Result.Error -> {
+                android.widget.Toast.makeText(
+                    screenContext, result.message, android.widget.Toast.LENGTH_LONG
+                ).show()
+                null
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -108,7 +165,7 @@ fun AddEditAccountScreen(
             OutlinedTextField(
                 value = accountName,
                 onValueChange = { accountName = it },
-                label = { Text("Account Name *") },
+                label = { Text("Account Name") },
                 placeholder = { Text("e.g. My VoIP Provider / Office PBX") },
                 singleLine = true,
                 modifier = Modifier
@@ -120,8 +177,12 @@ fun AddEditAccountScreen(
             OutlinedTextField(
                 value = sipUsername,
                 onValueChange = {
+                    // Auth username follows the SIP username until
+                    // the user types a different one by hand.
+                    if (authUsername.isEmpty() || authUsername == sipUsername) {
+                        authUsername = it
+                    }
                     sipUsername = it
-                    if (authUsername.isEmpty()) authUsername = it
                 },
                 label = { Text("SIP Username / Extension *") },
                 placeholder = { Text("e.g. 1001 or alice") },
@@ -156,6 +217,10 @@ fun AddEditAccountScreen(
                         )
                     }
                 },
+                isError = storedPasswordUnreadable && password.isBlank(),
+                supportingText = if (storedPasswordUnreadable && password.isBlank()) {
+                    { Text("Saved password could not be read. Enter it again to save.") }
+                } else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("sip_password_input")
@@ -165,9 +230,11 @@ fun AddEditAccountScreen(
             OutlinedTextField(
                 value = sipDomain,
                 onValueChange = {
+                    // Server/registrar follow the domain until the
+                    // user types a different value by hand.
+                    if (sipServer.isEmpty() || sipServer == sipDomain) sipServer = it
+                    if (registrar.isEmpty() || registrar == sipDomain) registrar = it
                     sipDomain = it
-                    if (sipServer.isEmpty()) sipServer = it
-                    if (registrar.isEmpty()) registrar = it
                 },
                 label = { Text("SIP Domain / Realm *") },
                 placeholder = { Text("e.g. sip.provider.com or 192.168.1.100") },
@@ -331,7 +398,7 @@ fun AddEditAccountScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("SIP Keep-Alive Pings (OPTIONS)")
+                    Text("SIP Keep-Alive Pings")
                     Switch(checked = keepAlive, onCheckedChange = { keepAlive = it })
                 }
 
@@ -354,24 +421,7 @@ fun AddEditAccountScreen(
                 // Test Registration Button
                 OutlinedButton(
                     onClick = {
-                        val tempAcc = SipAccountEntity(
-                            id = accountToEdit?.id ?: 0L,
-                            accountName = accountName.ifBlank { "Test SIP" },
-                            sipUsername = sipUsername,
-                            authUsername = authUsername.ifBlank { sipUsername },
-                            passwordEncrypted = KeystoreHelper.encrypt(password),
-                            sipDomain = sipDomain,
-                            registrar = registrar.ifBlank { sipDomain },
-                            sipServer = sipServer.ifBlank { sipDomain },
-                            outboundProxy = outboundProxy,
-                            sipPort = sipPort.toIntOrNull() ?: 5060,
-                            transport = transport,
-                            regExpiry = regInterval.toIntOrNull() ?: 3600,
-                            stunServer = stunServer,
-                            rport = rport,
-                            keepAlive = keepAlive,
-                            userAgent = userAgent
-                        )
+                        val tempAcc = buildFormAccount() ?: return@OutlinedButton
                         showReportDialog = true
                         viewModel.testAccountRegistration(tempAcc, password)
                     },
@@ -386,30 +436,7 @@ fun AddEditAccountScreen(
                 // Save Button
                 Button(
                     onClick = {
-                        val acc = SipAccountEntity(
-                            id = accountToEdit?.id ?: 0L,
-                            accountName = accountName.ifBlank { "$sipUsername@$sipDomain" },
-                            sipUsername = sipUsername,
-                            authUsername = authUsername.ifBlank { sipUsername },
-                            passwordEncrypted = KeystoreHelper.encrypt(password),
-                            sipDomain = sipDomain,
-                            registrar = registrar.ifBlank { sipDomain },
-                            sipServer = sipServer.ifBlank { sipDomain },
-                            outboundProxy = outboundProxy,
-                            sipPort = sipPort.toIntOrNull() ?: 5060,
-                            displayName = displayName,
-                            callerId = callerId,
-                            transport = transport,
-                            isDefault = isDefault,
-                            isEnabled = stayRegistered,
-                            regInterval = regInterval.toIntOrNull() ?: 3600,
-                            regExpiry = regInterval.toIntOrNull() ?: 3600,
-                            stunServer = stunServer,
-                            rport = rport,
-                            keepAlive = keepAlive,
-                            dnsSrv = dnsSrv,
-                            userAgent = userAgent
-                        )
+                        val acc = buildFormAccount() ?: return@Button
                         viewModel.saveAccount(acc)
                         onBack()
                     },

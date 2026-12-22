@@ -7,8 +7,13 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -29,6 +34,7 @@ fun CallDetailDialog(
     onBlockNumber: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val dateStr = SimpleDateFormat("EEEE, MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(call.timestamp))
     val mins = call.durationSeconds / 60
     val secs = call.durationSeconds % 60
@@ -65,12 +71,20 @@ fun CallDetailDialog(
             ) {
                 DetailRow("Call Type", call.callType)
                 DetailRow("Date & Time", dateStr)
-                DetailRow("Duration", if (call.durationSeconds > 0) durStr else "0 sec (No answer)")
-                DetailRow("SIP Account", call.accountName)
-                DetailRow("SIP Response", call.sipResponse)
-                DetailRow("Transport", call.transport)
-                DetailRow("Audio Codec", call.codec)
-                DetailRow("Network", call.networkType)
+                DetailRow(
+                    "Duration",
+                    when {
+                        call.durationSeconds > 0 -> durStr
+                        call.callType == "Missed" || call.callType == "Rejected" ||
+                            call.callType == "Failed" -> "0 sec (No answer)"
+                        else -> "0 sec"
+                    }
+                )
+                DetailRow("SIP Account", honestValue(call.accountName))
+                DetailRow("SIP Response", honestValue(call.sipResponse))
+                DetailRow("Transport", honestValue(call.transport))
+                DetailRow("Audio Codec", honestValue(call.codec))
+                DetailRow("Network", honestValue(call.networkType))
                 // No raw SIP URI row: the user must never see a URI as
                 // caller information (Fix 4). The URI stays in the
                 // record for diagnostics, it just never reaches the UI.
@@ -90,7 +104,7 @@ fun CallDetailDialog(
                     IconButton(onClick = onBlockNumber) {
                         Icon(Icons.Default.Block, contentDescription = "Block", tint = RingivaCallRed)
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete")
                     }
                 }
@@ -103,7 +117,52 @@ fun CallDetailDialog(
         },
         shape = RoundedCornerShape(16.dp)
     )
+
+    // M-16: deleting a call record asks first, in the same dialog
+    // style as the contact-delete confirmation.
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = RingivaCallRed,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("Delete Call Record?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("This call will be removed from your history. This action cannot be undone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RingivaCallRed)
+                ) {
+                    Text("Delete Permanently", color = androidx.compose.ui.graphics.Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
 }
+
+/** Unmeasured values show as Unknown, never as a made-up fact. */
+private fun honestValue(value: String): String =
+    if (value.isBlank() || value.equals("Negotiating...", ignoreCase = true)) {
+        "Unknown"
+    } else {
+        value
+    }
 
 @Composable
 private fun DetailRow(label: String, value: String) {

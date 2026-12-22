@@ -389,12 +389,8 @@ object SipUriUtils {
         )
     }
 
-    fun getAvatarColor(seed: String): String {
-        val colors = listOf(
-            "#5CB82A", "#3B82F6", "#8B5CF6", "#EC4899",
-            "#F59E0B", "#10B981", "#06B6D4", "#6366F1"
-        )
-        val hash = kotlin.math.abs(seed.hashCode())
-        return colors[hash % colors.size]
-    }
+    fun getAvatarColor(seed: String): String =
+        // floorMod inside SafeColor: abs(Int.MIN_VALUE) stayed
+        // negative and made the palette index negative (audit m-15).
+        SafeColor.avatarColorFor(seed)
 }

@@ -4,6 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.scale
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -55,6 +61,9 @@ import app.netlify.ringiva.data.DialSearch
 import app.netlify.ringiva.data.entity.CallRecordEntity
 import app.netlify.ringiva.data.entity.ContactEntity
 import app.netlify.ringiva.data.preferences.DialPadConfig
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.netlify.ringiva.ui.components.SaveContactFlowHost
+import app.netlify.ringiva.ui.components.SaveContactFlowState
 import app.netlify.ringiva.ui.components.VivoDialIcon
 import app.netlify.ringiva.ui.components.VivoGridDotCentersDp
 import app.netlify.ringiva.ui.components.VivoGridDotRadiusDp
@@ -105,11 +114,12 @@ fun KeypadScreen(
 
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    var isKeypadVisible by remember { mutableStateOf(true) }
-    var recentsFilter by remember { mutableStateOf("all") } // "all" | "missed"
+    var isKeypadVisible by rememberSaveable { mutableStateOf(true) }
+    var recentsFilter by rememberSaveable { mutableStateOf("all") } // "all" | "missed"
     var selectedCallForDetail by remember { mutableStateOf<CallRecordEntity?>(null) }
     var contactToSaveFromKeypad by remember { mutableStateOf<ContactEntity?>(null) }
     var contactToSaveFromRecents by remember { mutableStateOf<ContactEntity?>(null) }
+    val saveContactFlow = remember { SaveContactFlowState() }
 
     // Copy-paste in the dial pad: clipboard access + the long-press menu
     // state + the number read from the clipboard (null = no number there).
@@ -721,10 +731,16 @@ fun KeypadScreen(
                     call.callerName, call.callerNumber, call.sipUri
                 )
                 viewModel.blockNumber(call.callerNumber, display.name)
+                android.widget.Toast.makeText(
+                    context, "Number blocked", android.widget.Toast.LENGTH_SHORT
+                ).show()
             },
             onDelete = {
                 selectedCallForDetail = null
                 viewModel.deleteCallRecord(call)
+                android.widget.Toast.makeText(
+                    context, "Call record deleted", android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }
@@ -735,13 +751,23 @@ fun KeypadScreen(
             contact = contact,
             onDismiss = { contactToSaveFromKeypad = null },
             onSave = { updated, saveToDevice ->
-                viewModel.saveContact(updated, saveToDevice)
-                contactToSaveFromKeypad = null
-                android.widget.Toast.makeText(
-                    context,
-                    "Saved ${updated.name} to contacts",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
+                // M-13: WRITE_CONTACTS requested at save time when
+                // needed; toast reports the real outcome.
+                saveContactFlow.request(context, updated, saveToDevice) { contact, toDevice, denied ->
+                    viewModel.saveContactDetailed(contact, toDevice) { result ->
+                        val msg = when {
+                            denied -> "Saved in Ringiva only — phone address book permission was not granted"
+                            result == RingivaViewModel.SaveContactResult.SAVED_TO_DEVICE_AND_APP -> "Saved ${contact.name} to phone address book"
+                            result == RingivaViewModel.SaveContactResult.DEVICE_SAVE_FAILED -> "Saved in Ringiva — could not save to phone address book"
+                            result == RingivaViewModel.SaveContactResult.FAILED -> "Could not save contact"
+                            else -> "Saved ${contact.name} to contacts"
+                        }
+                        android.widget.Toast.makeText(
+                            context, msg, android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    contactToSaveFromKeypad = null
+                }
             }
         )
     }
@@ -752,16 +778,27 @@ fun KeypadScreen(
             contact = contact,
             onDismiss = { contactToSaveFromRecents = null },
             onSave = { updated, saveToDevice ->
-                viewModel.saveContact(updated, saveToDevice)
-                contactToSaveFromRecents = null
-                android.widget.Toast.makeText(
-                    context,
-                    "Saved ${updated.name} to contacts",
-                    android.widget.Toast.LENGTH_SHORT
-                ).show()
+                // M-13: WRITE_CONTACTS requested at save time when
+                // needed; toast reports the real outcome.
+                saveContactFlow.request(context, updated, saveToDevice) { contact, toDevice, denied ->
+                    viewModel.saveContactDetailed(contact, toDevice) { result ->
+                        val msg = when {
+                            denied -> "Saved in Ringiva only — phone address book permission was not granted"
+                            result == RingivaViewModel.SaveContactResult.SAVED_TO_DEVICE_AND_APP -> "Saved ${contact.name} to phone address book"
+                            result == RingivaViewModel.SaveContactResult.DEVICE_SAVE_FAILED -> "Saved in Ringiva — could not save to phone address book"
+                            result == RingivaViewModel.SaveContactResult.FAILED -> "Could not save contact"
+                            else -> "Saved ${contact.name} to contacts"
+                        }
+                        android.widget.Toast.makeText(
+                            context, msg, android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    contactToSaveFromRecents = null
+                }
             }
         )
     }
+    SaveContactFlowHost(saveContactFlow)
 }
 
 /**
@@ -1142,7 +1179,7 @@ fun ConfigurableNumericKeypad(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy((config.spacingDp / 2).coerceIn(4, 12).dp),
+        verticalArrangement = Arrangement.spacedBy(config.spacingDp.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         for (row in rows) {
@@ -1164,6 +1201,8 @@ fun ConfigurableNumericKeypad(
                             letterFontSizeSp = config.letterFontSizeSp,
                             isBold = config.isBold,
                             backgroundStyle = config.backgroundStyle,
+                            transparencyAlpha = config.transparencyAlpha,
+                            animatedPress = config.animatedPress,
                             onClick = { onDigit(digit) },
                             onLongClick = {
                                 if (digit == '0') {
@@ -1178,6 +1217,7 @@ fun ConfigurableNumericKeypad(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun KeypadDigitButton(
     digit: Char,
@@ -1188,29 +1228,57 @@ fun KeypadDigitButton(
     letterFontSizeSp: Int,
     isBold: Boolean,
     backgroundStyle: String,
+    transparencyAlpha: Float,
+    animatedPress: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // "Flat" (Vivo Stock, and the existing "Minimal" preset): transparent,
-    // no border, no shadow. Anything else keeps its filled/bordered look.
-    val isFlat = backgroundStyle == "Flat"
-    val numberSize = numberFontSizeSp.coerceIn(20, 32)
-    val letterSize = letterFontSizeSp.coerceIn(7, 12)
+    // M-06: the real Dial keypad renders exactly what the Dial Pad
+    // Customizer preview shows — same style mapping as DialPadButton
+    // (Glass / Outlined / Flat / Glyph / Filled), same transparency,
+    // same animated press, and the configured size/font sizes with
+    // no clamping. Before this fix non-Flat styles collapsed to one
+    // filled look and sizes were clamped, so the picked design
+    // looked different on the Dial tab from the approved preview.
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && animatedPress) 0.92f else 1.0f,
+        label = "scale"
+    )
+    val shape = RoundedCornerShape(cornerRadiusDp.dp)
+    val containerColor = when (backgroundStyle) {
+        "Glass" -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f * transparencyAlpha)
+        "Outlined" -> Color.Transparent
+        "Flat" -> Color.Transparent
+        "Glyph" -> Color(0xFF18181B)
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = transparencyAlpha)
+    }
+    val contentColor = when {
+        backgroundStyle == "Glyph" -> Color(0xFFFAFAFA)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val border = when (backgroundStyle) {
+        "Outlined" -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+        "Glyph" -> BorderStroke(1.dp, Color(0xFF3F3F46))
+        "Filled" -> BorderStroke(1.dp, SteelBorder)
+        else -> null
+    }
     Surface(
-        shape = RoundedCornerShape(cornerRadiusDp.dp),
-        color = if (isFlat) Color.Transparent else MaterialTheme.colorScheme.surface,
-        border = if (isFlat) null else BorderStroke(1.dp, SteelBorder),
-        shadowElevation = if (isFlat) 0.dp else 2.dp,
+        shape = shape,
+        color = containerColor,
+        border = border,
         modifier = modifier
-            .size(buttonSizeDp.coerceIn(54, 76).dp)
-            .clip(RoundedCornerShape(cornerRadiusDp.dp))
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onClick() },
-                    onLongPress = { onLongClick() }
-                )
-            }
+            .size(buttonSizeDp.dp)
+            .scale(scale)
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = MaterialTheme.colorScheme.primary),
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("dial_key_$digit")
     ) {
         // FIX 1 — FIXED layout for EVERY key. The digit sits at a fixed
@@ -1231,24 +1299,24 @@ fun KeypadDigitButton(
         ) {
             Text(
                 text = digit.toString(),
-                fontSize = numberSize.sp,
+                fontSize = numberFontSizeSp.sp,
                 fontWeight = if (isBold) FontWeight.Bold else FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = (numberSize + 2).sp
+                color = contentColor,
+                lineHeight = (numberFontSizeSp + 2).sp
             )
             Spacer(modifier = Modifier.height(2.dp))
             if (letters.isNotEmpty()) {
                 Text(
                     text = letters,
-                    fontSize = letterSize.sp,
+                    fontSize = letterFontSizeSp.sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 1.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = (letterSize + 1).sp,
-                    modifier = Modifier.height((letterSize + 1).dp)
+                    color = contentColor.copy(alpha = 0.65f),
+                    lineHeight = (letterFontSizeSp + 1).sp,
+                    modifier = Modifier.height((letterFontSizeSp + 1).dp)
                 )
             } else {
-                Spacer(modifier = Modifier.height((letterSize + 1).dp))
+                Spacer(modifier = Modifier.height((letterFontSizeSp + 1).dp))
             }
         }
     }

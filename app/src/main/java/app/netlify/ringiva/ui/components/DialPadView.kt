@@ -149,10 +149,14 @@ fun DialPadButton(
             Text(
                 text = key.digit.toString(),
                 fontSize = config.numberFontSizeSp.sp,
-                fontWeight = if (config.isBold) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = if (config.isBold) FontWeight.Bold else FontWeight.Medium,
                 color = contentColor,
                 lineHeight = (config.numberFontSizeSp + 2).sp
             )
+            // Same fixed layout as the real Dial keypad: the letters
+            // line is always reserved so every digit sits at the
+            // same height.
+            Spacer(modifier = Modifier.height(2.dp))
             if (key.letters.isNotEmpty()) {
                 Text(
                     text = key.letters,
@@ -160,8 +164,11 @@ fun DialPadButton(
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 1.sp,
                     color = contentColor.copy(alpha = 0.65f),
-                    lineHeight = config.letterFontSizeSp.sp
+                    lineHeight = (config.letterFontSizeSp + 1).sp,
+                    modifier = Modifier.height((config.letterFontSizeSp + 1).dp)
                 )
+            } else {
+                Spacer(modifier = Modifier.height((config.letterFontSizeSp + 1).dp))
             }
         }
     }

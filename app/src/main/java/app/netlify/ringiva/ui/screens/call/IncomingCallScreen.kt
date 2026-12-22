@@ -152,7 +152,7 @@ fun IncomingCallScreen(
                 val initial = identity.displayName.firstOrNull { it.isLetterOrDigit() }
                     ?.uppercaseChar()?.toString() ?: "?"
                 val avatarColor = try {
-                    Color(android.graphics.Color.parseColor(identity.avatarColorHex))
+                    Color(app.netlify.ringiva.data.SafeColor.parseArgbOrNull(identity.avatarColorHex) ?.toInt() ?: 0xFF757575.toInt())
                 } catch (_: Throwable) {
                     accentColor
                 }

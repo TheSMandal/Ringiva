@@ -12,8 +12,8 @@ android {
     applicationId = "app.netlify.ringiva"
     minSdk = 24
     targetSdk = 36
-    versionCode = 26
-    versionName = "1.1.24"
+    versionCode = 27
+    versionName = "1.1.25"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -40,8 +40,26 @@ android {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      // M-38: honour the KEY_ALIAS secret the workflow passes (it was
+      // previously ignored in favour of a hardcoded alias); fall back to
+      // the historical alias for local builds.
+      keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
+      // M-38: fail clearly, before packaging, when a release build is
+      // requested without signing secrets — instead of an opaque
+      // signing error deep inside AGP. Non-release tasks (unit tests,
+      // debug builds) must not be blocked by missing release secrets.
+      val releaseRequested = gradle.startParameter.taskNames.any {
+        it.contains("Release") && !it.contains("test", ignoreCase = true)
+      }
+      if (releaseRequested &&
+        (storePassword.isNullOrBlank() || keyPassword.isNullOrBlank())
+      ) {
+        throw GradleException(
+          "Release signing secrets missing: set STORE_PASSWORD and KEY_PASSWORD " +
+            "(and KEYSTORE_PATH / KEY_ALIAS) in the environment. See README 'Build from source'."
+        )
+      }
     }
     // NOTE: no custom debug signing — Gradle's default debug keystore
     // (~/.android/debug.keystore) is used. A previous custom debugConfig
@@ -79,6 +97,14 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+}
+
+// Room schema export (audit R-09): RingivaDatabase is version 2 with
+// exportSchema = true and a real Migration(1, 2). The schema JSON must
+// land in app/schemas so migrations stay reviewable and testable; the
+// Room compiler regenerates it (with the real identityHash) on build.
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 // NOTE (Group D cleanup): the secrets-gradle-plugin and google-services

@@ -16,6 +16,10 @@ import app.netlify.ringiva.BuildConfig
 import app.netlify.ringiva.audio.AudioProcessingManager
 import app.netlify.ringiva.audio.AudioRouteManager
 import app.netlify.ringiva.audio.RingtonePlayer
+import androidx.room.withTransaction
+import app.netlify.ringiva.data.AccountFormPolicy
+import app.netlify.ringiva.data.BlockedMatcher
+import app.netlify.ringiva.data.ContactsReconcile
 import app.netlify.ringiva.data.DialSearch
 import app.netlify.ringiva.data.RingivaDatabase
 import app.netlify.ringiva.data.entity.*
@@ -32,12 +36,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class RingivaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = RingivaDatabase.getInstance(application)
-    val preferences = RingivaPreferences(application)
+    val preferences = RingivaPreferences.getInstance(application)
     val sipEngine = SipEngine.getInstance(application)
     val audioProcessing = AudioProcessingManager(application, preferences)
     val audioRoute = AudioRouteManager(application)
@@ -48,8 +54,15 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
+    // Audit M-40: prefer the enabled default for dialling, then any
+    // enabled account; a disabled default must not shadow a working
+    // account. The disabled fallbacks exist only so the UI can still
+    // show the configured account when nothing is registered.
     val activeAccount = accounts.map { list ->
-        list.find { it.isDefault } ?: list.firstOrNull()
+        list.find { it.isDefault && it.isEnabled }
+            ?: list.find { it.isEnabled }
+            ?: list.find { it.isDefault }
+            ?: list.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val contacts = db.contactDao().getAllContactsFlow().stateIn(
@@ -83,7 +96,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     val dndConfig = preferences.dndConfig
     // FIX (1.1.19): per-notification ON/OFF switches.
     val notificationConfig = preferences.notificationConfig
-    val recordingConfig = preferences.recordingConfig
     val themeConfig = preferences.themeConfig
     val selectedCountry = preferences.selectedCountry
 
@@ -93,11 +105,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     // (SipEngine.getEngineCodecs), not the static catalogue. The static list
     // below is only the pre-engine placeholder, with the persisted
     // disabled state applied.
-    private val _codecs = MutableStateFlow(
-        CodecRegistry.getDefaultCodecs().map {
-            it.copy(isEnabled = !preferences.getDisabledCodecIds().contains(it.id))
-        }
-    )
+    // FIX (1.1.25, M-08): start empty until the engine reports its
+    // real codecs — never show placeholder Opus/AMR toggles.
+    private val _codecs = MutableStateFlow<List<SipCodec>>(emptyList())
     val codecs: StateFlow<List<SipCodec>> = _codecs.asStateFlow()
 
     /** Re-reads the codec list from the engine (drops any toggle the engine cannot apply). */
@@ -131,6 +141,14 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     // dial pad, matches from contacts + call history appear above the
     // keypad. Same 100ms debounce as matchingContacts; the list is
     // empty while the dial field is empty, so the normal recents show.
+    // Audit m-12: the search index (digits/T9/formatting for every
+    // contact + history row) is built once per list snapshot and
+    // reused per keystroke, instead of rescanning and re-deriving
+    // everything for the whole unbounded history on each digit.
+    private var dialSearchIndex: DialSearch.Index? = null
+    private var dialSearchIndexContacts: List<ContactEntity>? = null
+    private var dialSearchIndexHistory: List<CallRecordEntity>? = null
+
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     val liveDialSearch: StateFlow<List<DialSearch.Result>> = combine(
         _enteredNumber.debounce(100),
@@ -140,7 +158,22 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         if (query.isBlank()) {
             emptyList()
         } else {
-            DialSearch.findMatches(query, contactsList, history)
+            val index = synchronized(this@RingivaViewModel) {
+                val cached = dialSearchIndex
+                if (cached != null &&
+                    dialSearchIndexContacts === contactsList &&
+                    dialSearchIndexHistory === history
+                ) {
+                    cached
+                } else {
+                    DialSearch.Index(contactsList, history).also {
+                        dialSearchIndex = it
+                        dialSearchIndexContacts = contactsList
+                        dialSearchIndexHistory = history
+                    }
+                }
+            }
+            index.findMatches(query)
         }
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
@@ -175,17 +208,28 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // One-time v1.1.9 migration: clear the auto-favourites that
-        // came from the phone's STARRED sync (Fix 2). Runs once, before
-        // any sync can re-add anything — and the fixed sync never sets
-        // isFavorite from STARRED again, so Favourites stays EMPTY
-        // until the user stars someone inside Ringiva.
+        // Ordered one-time/startup data work (audit M-24/M-25):
+        // favourites migration FIRST, then device-contacts sync,
+        // then the history-name repair — in ONE coroutine, in this
+        // order. The old code launched migration and sync unordered
+        // (a sync could land before the migration cleared, or the
+        // migration could clear a favourite starred in the first
+        // seconds), and the repair could read the contacts flow's
+        // initial empty value, repair nothing, and mark itself done.
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 if (!preferences.isFavoriteAutoMigrationDone()) {
                     db.contactDao().clearAllFavorites()
                     preferences.markFavoriteAutoMigrationDone()
                 }
+            } catch (_: Throwable) {}
+            if (app.netlify.ringiva.data.DeviceContactsHelper
+                    .hasContactsPermission(application)
+            ) {
+                syncDeviceContactsInternal()
+            }
+            try {
+                repairMisnamedHistoryOnce()
             } catch (_: Throwable) {}
         }
 
@@ -211,11 +255,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Auto-sync phone address book if permission is granted
-        if (app.netlify.ringiva.data.DeviceContactsHelper.hasContactsPermission(application)) {
-            syncDeviceContacts()
-        }
-
         // The PJSIP endpoint starts asynchronously: retry a few times so the
         // Codecs screen shows the codecs the engine really reports. Until
         // then the static list (with persisted toggles) stays as placeholder.
@@ -230,18 +269,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // One-time v1.1.19 repair: rows stored by the partial-dial bug
-        // carry a contact's name with only a prefix of the contact's
-        // number ("Rumi" / "9775"). Clear the wrong name so recents/live
-        // search stop presenting the contact as the call target. Only
-        // rows matching exactly that shape are touched; every other row
-        // is left alone. Guarded by a preference flag, like the v1.1.9
-        // migration above.
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repairMisnamedHistoryOnce()
-            } catch (_: Throwable) {}
-        }
+        // The one-time v1.1.19 history-name repair runs at the end
+        // of the ordered startup coroutine above (after sync), so it
+        // always sees the real contacts list.
     }
 
     // Keypad Actions
@@ -314,6 +344,17 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
         SipLogger.log("RingivaViewModel", "[UI-CALL-PERM] RECORD_AUDIO permission granted=$hasMic, activeAccount=${currentAcc?.accountName ?: "NONE"}")
+
+        // Audit M-40: never dial through a Stay-registered-OFF
+        // account and fail generically inside the engine.
+        if (currentAcc != null && !currentAcc.isEnabled) {
+            android.widget.Toast.makeText(
+                getApplication(),
+                "This account is not registered. Turn on Stay registered for it in Settings.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return
+        }
 
         if (!hasMic) {
             android.widget.Toast.makeText(
@@ -441,7 +482,12 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
      */
     private suspend fun repairMisnamedHistoryOnce() {
         if (preferences.isHistoryNameRepairDone()) return
-        val contactsList = contacts.first()
+        // DAO one-shot, never contacts.first(): the StateFlow's
+        // initial value is emptyList(), so the old repair could run
+        // against zero contacts, fix nothing, and still mark itself
+        // done forever (audit M-25). The done flag is set only after
+        // the real lists were read and processed.
+        val contactsList = db.contactDao().getAllContactsList()
         val records = db.callRecordDao().getAllCalls()
         var repaired = 0
         for (record in records) {
@@ -472,6 +518,25 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Account Management
+
+    /**
+     * Account form -> entity, ONE construction for Save and Test
+     * (audit M-39): hidden fields preserved, honest validation.
+     * The account screen must build through here for both buttons.
+     */
+    fun buildAccountForm(
+        existing: SipAccountEntity?,
+        fields: AccountFormPolicy.FormFields
+    ): AccountFormPolicy.Result = AccountFormPolicy.build(existing, fields)
+
+    /**
+     * Stored-password read for the edit screen (audit M-26):
+     * decryptResult, so an unreadable password surfaces as a failure
+     * the screen must show — never a blank field Save overwrites.
+     */
+    fun storedPasswordResult(account: SipAccountEntity): Result<String> =
+        KeystoreHelper.decryptResult(account.passwordEncrypted)
+
     fun saveAccount(account: SipAccountEntity) {
         // FIX (1.1.19): saving an account must REGISTER it immediately.
         // Before this fix save wrote the DB only — a new account had no
@@ -482,63 +547,113 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         // saved account was live. Runs on IO: addAccount blocks up to
         // 10 s on the PJSIP thread wait and must never run on Main.
         viewModelScope.launch(Dispatchers.IO) {
-            // FIX (1.1.17): normalise before insert/update, so a divergent
-            // sipDomain/sipServer pair, an out-of-range port, or a stale
-            // outbound proxy can never be persisted again.
-            val acc = SipRegistrar.normalised(account)
-            if (acc.isDefault) {
-                db.sipAccountDao().clearDefaultFlags()
-            }
-            val id = if (acc.id == 0L) {
-                db.sipAccountDao().insertAccount(acc)
-            } else {
-                db.sipAccountDao().updateAccount(acc)
-                acc.id
-            }
-            val saved = acc.copy(id = id)
-            if (saved.isEnabled) {
-                // "Stay registered" ON (default): register the saved
-                // config in the live engine at once — no restart, no
-                // toggle dance.
-                val added = try {
-                    sipEngine.addAccount(saved)
-                } catch (t: Throwable) {
-                    SipLogger.log("RingivaViewModel", "saveAccount: addAccount failed: ${t.message}", true)
-                    false
+            try {
+                // FIX (1.1.17): normalise before insert/update, so a divergent
+                // sipDomain/sipServer pair, an out-of-range port, or a stale
+                // outbound proxy can never be persisted again.
+                val acc = SipRegistrar.normalised(account)
+                // Audit M-40: clear-defaults + insert/update in ONE
+                // transaction — a crash between them used to leave
+                // zero or two defaults.
+                val id = db.withTransaction {
+                    if (acc.isDefault) {
+                        db.sipAccountDao().clearDefaultFlags()
+                    }
+                    if (acc.id == 0L) {
+                        db.sipAccountDao().insertAccount(acc)
+                    } else {
+                        db.sipAccountDao().updateAccount(acc)
+                        acc.id
+                    }
                 }
-                if (added) {
-                    // Honest badge until onRegState reports the outcome.
-                    try {
-                        db.sipAccountDao().updateRegistrationStatus(
-                            id = id,
-                            status = "Registering",
-                            error = "",
-                            code = 0,
-                            timestamp = System.currentTimeMillis()
-                        )
-                    } catch (_: Throwable) {}
+                val saved = acc.copy(id = id)
+                if (saved.isEnabled) {
+                    // "Stay registered" ON (default): register the saved
+                    // config in the live engine at once — no restart, no
+                    // toggle dance.
+                    val added = try {
+                        sipEngine.addAccount(saved)
+                    } catch (t: Throwable) {
+                        SipLogger.log("RingivaViewModel", "saveAccount: addAccount failed: ${t.message}", true)
+                        false
+                    }
+                    if (added) {
+                        // Honest badge until onRegState reports the outcome.
+                        try {
+                            db.sipAccountDao().updateRegistrationStatus(
+                                id = id,
+                                status = "Registering",
+                                error = "",
+                                code = 0,
+                                timestamp = System.currentTimeMillis()
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                } else {
+                    // "Stay registered" OFF: unregister the live delegate at
+                    // once and do not re-add it.
+                    try { sipEngine.removeAccount(id) } catch (_: Throwable) {}
                 }
-            } else {
-                // "Stay registered" OFF: unregister the live delegate at
-                // once and do not re-add it.
-                try { sipEngine.removeAccount(id) } catch (_: Throwable) {}
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "saveAccount failed: ${t.message}", true)
             }
         }
     }
 
     fun deleteAccount(account: SipAccountEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            db.sipAccountDao().deleteAccount(account)
-            // FIX (1.1.19): before this fix the delegate stayed registered
-            // until the process restarted after a delete.
-            try { sipEngine.removeAccount(account.id) } catch (_: Throwable) {}
+            try {
+                // Audit M-40: remove the live delegate FIRST. The old
+                // order (DB delete, then remove) left a deleted
+                // account registered and ringing if the process died
+                // between the two. A row whose delegate is gone is
+                // recoverable; a ringing deleted account is not.
+                try { sipEngine.removeAccount(account.id) } catch (_: Throwable) {}
+                db.withTransaction {
+                    val wasDefault =
+                        db.sipAccountDao().getAccountById(account.id)?.isDefault
+                            ?: account.isDefault
+                    db.sipAccountDao().deleteAccount(account)
+                    if (wasDefault) {
+                        // Promote the next account so a default always
+                        // exists while accounts remain: enabled first.
+                        val remaining = db.sipAccountDao().getAllAccountsList()
+                        val next = remaining.firstOrNull { it.isEnabled }
+                            ?: remaining.firstOrNull()
+                        if (next != null) {
+                            db.sipAccountDao().clearDefaultFlags()
+                            db.sipAccountDao().updateAccount(
+                                next.copy(isDefault = true)
+                            )
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "deleteAccount failed: ${t.message}", true)
+            }
         }
     }
 
     fun setDefaultAccount(account: SipAccountEntity) {
-        viewModelScope.launch {
-            db.sipAccountDao().clearDefaultFlags()
-            db.sipAccountDao().updateAccount(account.copy(isDefault = true))
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Audit M-40 (recorded choice): Set Default also
+                // enables Stay-registered, atomically, and registers
+                // the account at once — a default that cannot dial
+                // or receive is a lie.
+                val updated = db.withTransaction {
+                    db.sipAccountDao().clearDefaultFlags()
+                    db.sipAccountDao().setDefaultAndEnable(account.id)
+                    db.sipAccountDao().getAccountById(account.id)
+                } ?: account.copy(isDefault = true, isEnabled = true)
+                try {
+                    sipEngine.addAccount(SipRegistrar.normalised(updated))
+                } catch (t: Throwable) {
+                    SipLogger.log("RingivaViewModel", "setDefaultAccount: addAccount failed: ${t.message}", true)
+                }
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "setDefaultAccount failed: ${t.message}", true)
+            }
         }
     }
 
@@ -546,25 +661,39 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isTestingRegistration.value = true
             _testReport.value = null
-            val report = sipEngine.testRegistration(account, passwordPlain)
-            _testReport.value = report
-            _isTestingRegistration.value = false
+            try {
+                // Audit M-39: Test runs the SAME normalisation as
+                // Save, on the same construction (buildAccountForm),
+                // so Test can never pass/fail differently from the
+                // account that would be saved.
+                val normalised = SipRegistrar.normalised(account)
+                val report = sipEngine.testRegistration(normalised, passwordPlain)
+                _testReport.value = report
 
-            // FIX (1.1.17): never overwrite a specific status with the
-            // generic "Registration Failed" — that hid the real reason
-            // ("Request Timeout", "Password Unreadable", …) behind the
-            // badge. And never touch the DB status while the attempt is
-            // still in flight ("Registering"): the live delegate owns the
-            // status then, and the test result is not terminal yet.
-            if (report.reasonPhrase == "Registering") return@launch
-            val status = if (report.success) "Registered" else report.reasonPhrase
-            db.sipAccountDao().updateRegistrationStatus(
-                id = account.id,
-                status = status,
-                error = report.errorMessage,
-                code = report.statusCode,
-                timestamp = System.currentTimeMillis()
-            )
+                // FIX (1.1.17): never overwrite a specific status with the
+                // generic "Registration Failed" — that hid the real reason
+                // ("Request Timeout", "Password Unreadable", …) behind the
+                // badge. And never touch the DB status while the attempt is
+                // still in flight ("Registering"): the live delegate owns the
+                // status then, and the test result is not terminal yet.
+                // Unsaved accounts (id = 0) have no row to stamp.
+                if (report.reasonPhrase != "Registering" && account.id != 0L) {
+                    val status = if (report.success) "Registered" else report.reasonPhrase
+                    db.sipAccountDao().updateRegistrationStatus(
+                        id = account.id,
+                        status = status,
+                        error = report.errorMessage,
+                        code = report.statusCode,
+                        timestamp = System.currentTimeMillis()
+                    )
+                }
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "testAccountRegistration failed: ${t.message}", true)
+            } finally {
+                // Audit M-35: the testing flag always resets, even
+                // when the engine throws — no stuck spinner.
+                _isTestingRegistration.value = false
+            }
         }
     }
 
@@ -573,25 +702,74 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Contacts
+
+    // Audit R-08: one sync at a time. Concurrent syncs used to race
+    // insertAll with no unique index to conflict on, duplicating
+    // contacts; the mutex + reconcile transaction + unique
+    // deviceLookupKey index close all three holes.
+    private val contactsSyncMutex = Mutex()
+
     fun syncDeviceContacts() {
         if (!app.netlify.ringiva.data.DeviceContactsHelper.hasContactsPermission(getApplication())) return
         viewModelScope.launch(Dispatchers.IO) {
+            syncDeviceContactsInternal()
+        }
+    }
+
+    /**
+     * Full reconcile sync (audit R-08): phone-book renames,
+     * renumbers and deletions propagate; Ringiva-deleted device
+     * contacts stay deleted (tombstones); favourites and
+     * Ringiva-only contacts are preserved. A failed/empty device
+     * read never deletes synced rows. Caller must be on IO.
+     */
+    private suspend fun syncDeviceContactsInternal() {
+        contactsSyncMutex.withLock {
             _isSyncingContacts.value = true
             try {
-                val deviceContacts = app.netlify.ringiva.data.DeviceContactsHelper.loadDeviceContacts(getApplication())
-                if (deviceContacts.isNotEmpty()) {
-                    val existingNumbers = db.contactDao().getAllPhoneNumbers()
-                        .map { it.filter { ch -> ch.isDigit() || ch == '+' } }
-                        .toSet()
-                    val newContacts = deviceContacts.filter { dc ->
-                        val clean = dc.primaryNumber.filter { ch -> ch.isDigit() || ch == '+' }
-                        clean.isNotBlank() && !existingNumbers.contains(clean)
-                    }
-                    if (newContacts.isNotEmpty()) {
-                        db.contactDao().insertAll(newContacts)
-                        SipLogger.log("RingivaViewModel", "Imported ${newContacts.size} new device contacts into Ringiva")
-                    }
+                val deviceContacts = app.netlify.ringiva.data.DeviceContactsHelper
+                    .loadDeviceContactsOrNull(getApplication())
+                if (deviceContacts == null) {
+                    SipLogger.log(
+                        "RingivaViewModel",
+                        "syncDeviceContacts: device read failed; keeping existing contacts",
+                        true
+                    )
+                    return
                 }
+                val existing = db.contactDao().getAllContactsList()
+                val tombstones = db.contactDao().getAllTombstoneKeys().toSet()
+                val plan = ContactsReconcile.reconcile(
+                    existing = existing,
+                    device = deviceContacts,
+                    tombstoneKeys = tombstones,
+                    deviceReadOk = true
+                )
+                if (plan.toInsert.isNotEmpty() ||
+                    plan.toUpdate.isNotEmpty() ||
+                    plan.toDeleteIds.isNotEmpty()
+                ) {
+                    db.withTransaction {
+                        if (plan.toInsert.isNotEmpty()) {
+                            db.contactDao().insertAll(plan.toInsert)
+                        }
+                        for (update in plan.toUpdate) {
+                            db.contactDao().updateContact(update)
+                        }
+                        for (deleteId in plan.toDeleteIds) {
+                            db.contactDao().deleteContactById(deleteId)
+                        }
+                    }
+                    SipLogger.log(
+                        "RingivaViewModel",
+                        "Contacts sync: +${plan.toInsert.size} " +
+                            "~${plan.toUpdate.size} -${plan.toDeleteIds.size} " +
+                            "(tombstoned skipped: ${plan.skippedTombstoned})"
+                    )
+                }
+                // Keep caller-ID cache truthful even when the UI
+                // collector is not running (background process).
+                callerIdResolver.updateCache(db.contactDao().getAllContactsList())
             } catch (e: Throwable) {
                 SipLogger.log("RingivaViewModel", "syncDeviceContacts failed: ${e.message}", true)
             } finally {
@@ -601,9 +779,28 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleFavorite(contact: ContactEntity) {
-        viewModelScope.launch {
-            db.contactDao().setFavorite(contact.id, !contact.isFavorite)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Atomic SQL toggle (audit M-24): no stale snapshot.
+                db.contactDao().toggleFavorite(contact.id)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "toggleFavorite failed: ${t.message}", true)
+            }
         }
+    }
+
+    /** Honest save outcome (audit M-13). */
+    enum class SaveContactResult {
+        /** Saved in Ringiva and in the phone address book. */
+        SAVED_TO_DEVICE_AND_APP,
+        /** Saved in Ringiva only, as the user chose. */
+        SAVED_TO_APP_ONLY,
+        /** Saved in Ringiva, but the phone-book save failed or
+         *  WRITE_CONTACTS was not granted — the UI must say so,
+         *  never toast phone-book success. */
+        DEVICE_SAVE_FAILED,
+        /** Nothing was saved. */
+        FAILED
     }
 
     fun saveContact(
@@ -611,41 +808,87 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         saveToDevice: Boolean = false,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        saveContactDetailed(contact, saveToDevice) { result ->
+            onComplete(
+                result == SaveContactResult.SAVED_TO_DEVICE_AND_APP ||
+                    result == SaveContactResult.SAVED_TO_APP_ONLY
+            )
+        }
+    }
+
+    fun saveContactDetailed(
+        contact: ContactEntity,
+        saveToDevice: Boolean = false,
+        onComplete: (SaveContactResult) -> Unit = {}
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            var deviceSuccess = true
             try {
+                var toStore = contact
+                var result = SaveContactResult.SAVED_TO_APP_ONLY
+
                 if (saveToDevice && contact.id == 0L && !contact.isDeviceContact) {
-                    if (app.netlify.ringiva.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
-                        deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.insertDeviceContact(
-                            getApplication(),
-                            contact.name,
-                            contact.primaryNumber,
-                            contact.sipUri
+                    // Audit M-13: missing WRITE_CONTACTS is a FAILED
+                    // phone-book save, never a silent success. The
+                    // UI must request the permission before saving
+                    // when the switch is on (UI-stream hook).
+                    val inserted = if (app.netlify.ringiva.data.DeviceContactsHelper
+                            .hasWritePermission(getApplication())
+                    ) {
+                        app.netlify.ringiva.data.DeviceContactsHelper
+                            .insertDeviceContactReturning(
+                                getApplication(),
+                                contact.name,
+                                contact.primaryNumber,
+                                contact.sipUri
+                            )
+                    } else {
+                        null
+                    }
+                    if (inserted != null) {
+                        toStore = contact.copy(
+                            isDeviceContact = true,
+                            deviceContactId = inserted.deviceContactId,
+                            deviceLookupKey = inserted.deviceLookupKey,
+                            accountType = inserted.accountType,
+                            accountName = inserted.accountName
                         )
+                        result = SaveContactResult.SAVED_TO_DEVICE_AND_APP
+                    } else {
+                        result = SaveContactResult.DEVICE_SAVE_FAILED
                     }
                 } else if (contact.isDeviceContact) {
-                    if (app.netlify.ringiva.data.DeviceContactsHelper.hasWritePermission(getApplication())) {
-                        deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.updateDeviceContact(
-                            getApplication(),
-                            contact,
-                            contact.name,
-                            contact.primaryNumber
-                        )
+                    val updated = app.netlify.ringiva.data.DeviceContactsHelper
+                        .hasWritePermission(getApplication()) &&
+                        app.netlify.ringiva.data.DeviceContactsHelper
+                            .updateDeviceContact(
+                                getApplication(),
+                                contact,
+                                contact.name,
+                                contact.primaryNumber
+                            )
+                    result = if (updated) {
+                        SaveContactResult.SAVED_TO_DEVICE_AND_APP
+                    } else {
+                        SaveContactResult.DEVICE_SAVE_FAILED
                     }
                 }
 
-                if (contact.id == 0L) {
-                    db.contactDao().insertContact(contact)
+                if (toStore.id == 0L) {
+                    db.contactDao().insertContact(toStore)
                 } else {
-                    db.contactDao().updateContact(contact)
+                    db.contactDao().updateContact(toStore)
                 }
-                withContext(Dispatchers.Main) {
-                    onComplete(deviceSuccess)
+                // Explicitly saving clears any tombstone for this
+                // contact, so sync keeps it from now on.
+                val keys = ContactsReconcile.tombstoneKeysFor(toStore).toList()
+                if (keys.isNotEmpty()) {
+                    db.contactDao().deleteTombstones(keys)
                 }
+                withContext(Dispatchers.Main) { onComplete(result) }
             } catch (e: Throwable) {
                 SipLogger.log("RingivaViewModel", "saveContact error: ${e.message}", true)
                 withContext(Dispatchers.Main) {
-                    onComplete(false)
+                    onComplete(SaveContactResult.FAILED)
                 }
             }
         }
@@ -655,24 +898,51 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         contact: ContactEntity,
         onComplete: (Boolean) -> Unit = {}
     ) {
+        deleteContact(contact, deleteFromDevice = true, onComplete = onComplete)
+    }
+
+    /**
+     * Honest delete (audit R-08): when the phone-book delete fails,
+     * the Ringiva row is KEPT and false is reported — the old code
+     * deleted the row anyway and the next sync resurrected the
+     * contact. [deleteFromDevice] = false is the explicit
+     * "remove from Ringiva only" choice: row deleted, tombstone
+     * written, phone-book copy untouched and never re-synced.
+     * The UI confirm dialog must offer/report these honestly.
+     */
+    fun deleteContact(
+        contact: ContactEntity,
+        deleteFromDevice: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
-            var deviceSuccess = true
             try {
-                if (contact.isDeviceContact) {
-                    deviceSuccess = app.netlify.ringiva.data.DeviceContactsHelper.deleteDeviceContact(
-                        getApplication(),
-                        contact
-                    )
+                if (contact.isDeviceContact && deleteFromDevice) {
+                    val deviceDeleted = app.netlify.ringiva.data.DeviceContactsHelper
+                        .deleteDeviceContact(getApplication(), contact)
+                    if (!deviceDeleted) {
+                        withContext(Dispatchers.Main) { onComplete(false) }
+                        return@launch
+                    }
                 }
-                db.contactDao().deleteContact(contact)
-                withContext(Dispatchers.Main) {
-                    onComplete(deviceSuccess)
+                db.withTransaction {
+                    // Tombstone first, in the same transaction as the
+                    // row delete, so no sync can resurrect it.
+                    val keys = ContactsReconcile.tombstoneKeysFor(contact)
+                    if (keys.isNotEmpty()) {
+                        db.contactDao().insertTombstones(
+                            keys.map {
+                                app.netlify.ringiva.data.entity
+                                    .DeletedDeviceContactEntity(it)
+                            }
+                        )
+                    }
+                    db.contactDao().deleteContact(contact)
                 }
+                withContext(Dispatchers.Main) { onComplete(true) }
             } catch (e: Throwable) {
                 SipLogger.log("RingivaViewModel", "deleteContact error: ${e.message}", true)
-                withContext(Dispatchers.Main) {
-                    onComplete(false)
-                }
+                withContext(Dispatchers.Main) { onComplete(false) }
             }
         }
     }
@@ -688,49 +958,123 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Blocked numbers
-    fun blockNumber(numberOrUri: String, label: String = "Blocked Caller") {
-        viewModelScope.launch {
-            val blocked = BlockedNumberEntity(
-                pattern = numberOrUri,
-                blockType = if (numberOrUri.contains("@")) "SipUri" else "Number",
-                label = label
-            )
-            db.blockedNumberDao().insertBlocked(blocked)
+
+    /**
+     * Creates a blocked rule (audit M-05). [blockType] is one of
+     * BlockedMatcher.TYPE_NUMBER / TYPE_SIP_URI / TYPE_PREFIX /
+     * TYPE_ANONYMOUS — prefix and anonymous rules are creatable
+     * through here; the settings dialog needs a type picker to
+     * reach them (UI-stream hook). Matching itself is canonical
+     * (BlockedMatcher), so +91/91/0/bare presentations of a blocked
+     * number all match. Canonical duplicates are refused honestly
+     * via [onComplete] instead of stacking identical rules.
+     * Returns false synchronously when validation fails.
+     */
+    fun blockNumber(
+        numberOrUri: String,
+        label: String = "Blocked Caller",
+        blockType: String? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ): Boolean {
+        val type = blockType ?: if (numberOrUri.contains("@")) {
+            BlockedMatcher.TYPE_SIP_URI
+        } else {
+            BlockedMatcher.TYPE_NUMBER
         }
+        val pattern = if (type == BlockedMatcher.TYPE_ANONYMOUS) {
+            "Anonymous"
+        } else {
+            numberOrUri.trim()
+        }
+        val error = BlockedMatcher.validateNewRule(pattern, type)
+        if (error != null) {
+            android.widget.Toast.makeText(
+                getApplication(), error, android.widget.Toast.LENGTH_SHORT
+            ).show()
+            onComplete(false)
+            return false
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val newKey = BlockedMatcher.dedupeKey(pattern, type)
+                val existing = db.blockedNumberDao().getAllBlockedList()
+                val duplicate = existing.any {
+                    BlockedMatcher.dedupeKey(it.pattern, it.blockType) == newKey
+                }
+                if (duplicate) {
+                    withContext(Dispatchers.Main) { onComplete(false) }
+                    return@launch
+                }
+                db.blockedNumberDao().insertBlocked(
+                    BlockedNumberEntity(
+                        pattern = pattern,
+                        blockType = type,
+                        label = label.ifBlank { "Blocked Caller" }
+                    )
+                )
+                withContext(Dispatchers.Main) { onComplete(true) }
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "blockNumber failed: ${t.message}", true)
+                withContext(Dispatchers.Main) { onComplete(false) }
+            }
+        }
+        return true
     }
 
     fun unblock(blocked: BlockedNumberEntity) {
-        viewModelScope.launch {
-            db.blockedNumberDao().deleteBlocked(blocked)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                db.blockedNumberDao().deleteBlocked(blocked)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "unblock failed: ${t.message}", true)
+            }
         }
     }
 
-    // Call History
+    // Call History. Retention (audit M-25, recorded choice): NO
+    // automatic deletion — history is the user's record and only
+    // their own delete/clear below removes rows. Indexes keep the
+    // unbounded list fast.
     fun deleteCallRecord(call: CallRecordEntity) {
-        viewModelScope.launch {
-            db.callRecordDao().deleteCall(call)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                db.callRecordDao().deleteCall(call)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "deleteCallRecord failed: ${t.message}", true)
+            }
         }
     }
 
     fun clearCallHistory() {
-        viewModelScope.launch {
-            db.callRecordDao().clearHistory()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                db.callRecordDao().clearHistory()
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "clearCallHistory failed: ${t.message}", true)
+            }
         }
     }
 
     // Recordings
     fun deleteRecording(rec: CallRecordingEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            // FIX (1.1.25, M-36): UI deletes the file with a checked
+            // result first; here only the DB row is removed.
             try {
-                java.io.File(rec.filePath).delete()
-            } catch (_: Exception) {}
-            db.callRecordingDao().deleteRecording(rec)
+                db.callRecordingDao().deleteRecording(rec)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "deleteRecording failed: ${t.message}", true)
+            }
         }
     }
 
     fun renameRecording(rec: CallRecordingEntity, newName: String) {
-        viewModelScope.launch {
-            db.callRecordingDao().renameRecording(rec.id, newName)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                db.callRecordingDao().renameRecording(rec.id, newName)
+            } catch (t: Throwable) {
+                SipLogger.log("RingivaViewModel", "renameRecording failed: ${t.message}", true)
+            }
         }
     }
 
@@ -738,7 +1082,12 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     // codecSetPriority (0 = disabled). The list is re-read from the engine
     // afterwards, so a toggle the engine cannot apply disappears.
     fun toggleCodec(codecId: String) {
-        val updated = _codecs.value.map {
+        // FIX (1.1.25, M-08): never disable the last enabled codec —
+        // a call with no audio codec cannot work.
+        val current = _codecs.value
+        val target = current.firstOrNull { it.id == codecId } ?: return
+        if (target.isEnabled && current.count { it.isEnabled } <= 1) return
+        val updated = current.map {
             if (it.id == codecId) it.copy(isEnabled = !it.isEnabled) else it
         }
         _codecs.value = updated
@@ -788,9 +1137,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         val network = cm.activeNetwork ?: return Pair("No Connection", "Disconnected")
         val caps = cm.getNetworkCapabilities(network) ?: return Pair("Unknown", "No capabilities")
         return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Pair("Wi-Fi", "High Speed Local Wireless")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Pair("Mobile Data", "Cellular (4G/5G)")
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Pair("Ethernet", "Wired LAN")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Pair("Wi-Fi", "Connected")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Pair("Mobile Data", "Connected")
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Pair("Ethernet", "Connected")
             else -> Pair("Active Network", "Online")
         }
     }
@@ -820,7 +1169,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 _updatePrompt.value = UpdatePrompt(
                     versionName = release.versionName,
                     changelog = release.changelog,
-                    apkUrl = release.apkUrl
+                    apkUrl = release.apkUrl,
+                    apkSizeBytes = release.apkSizeBytes,
+                    apkDigestSha256 = release.apkDigestSha256
                 )
             } catch (_: Throwable) {
                 // Offline / GitHub unreachable: fail silently.
@@ -865,7 +1216,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 _updatePrompt.value = UpdatePrompt(
                     versionName = release.versionName,
                     changelog = release.changelog,
-                    apkUrl = release.apkUrl
+                    apkUrl = release.apkUrl,
+                    apkSizeBytes = release.apkSizeBytes,
+                    apkDigestSha256 = release.apkDigestSha256
                 )
             } catch (_: Throwable) {
                 _manualCheckMessage.value =
@@ -878,6 +1231,8 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
     /** Cancel only dismisses this showing; the next launch checks again. */
     fun dismissUpdatePrompt() {
+        // FIX (1.1.25, R-11): Cancel really cancels the download.
+        try { UpdateInstaller.cancelActiveDownload() } catch (_: Throwable) {}
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _updateDownload.value = UpdateDownloadState.Idle

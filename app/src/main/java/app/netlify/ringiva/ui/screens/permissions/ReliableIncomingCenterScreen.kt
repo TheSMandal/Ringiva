@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.telecom.TelecomManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -58,10 +59,15 @@ data class ReliableStatusItem(
 fun ReliableIncomingCenterScreen(
     viewModel: RingivaViewModel,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // M-14: with no SIP account, Fix must go to Add Account instead
+    // of doing nothing. MainActivity passes the navigation.
+    onNavigateToAddAccount: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeAccount by viewModel.activeAccount.collectAsState()
+    val accounts by viewModel.accounts.collectAsState()
+    val notificationConfig by viewModel.notificationConfig.collectAsState()
     val networkStatus by NetworkMonitoringManager.getInstance(context).networkStatus.collectAsState()
     val isNetworkOnline by NetworkMonitoringManager.getInstance(context).isNetworkAvailable.collectAsState()
 
@@ -94,11 +100,20 @@ fun ReliableIncomingCenterScreen(
         android.Manifest.permission.RECORD_AUDIO
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    // 3. Battery Optimization Exemption Check
-    val hasBatteryExemption = viewModel.checkBatteryOptimization()
+    // 3. Battery Optimization Exemption Check. Unknown (Android did
+    // not answer) is not OK — never fake-pass it.
+    val batteryExempt: Boolean? = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            true
+        } else {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName)
+        }
+    }
+    val hasBatteryExemption = batteryExempt == true
 
     // 4. SIP Registration Check
-    val isSipRegistered = activeAccount?.status == "Registered"
+    val isSipRegistered = accounts.any { it.status == "Registered" }
 
     // 5. Full-screen intent permission (Android 14+). Before 14 this
     // is granted at install time; on 14+ the user must switch it on
@@ -201,6 +216,91 @@ fun ReliableIncomingCenterScreen(
         refreshTick++
     }
 
+    // Extra real checks (M-14): contacts, Bluetooth, the incoming
+    // notification channel, and the background-service switch.
+    val hasContacts = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.READ_CONTACTS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val hasBluetooth = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.BLUETOOTH_CONNECT
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+    val incomingChannelOk = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channel = nm?.getNotificationChannel("voiphone_incoming_calls")
+            // Created when the call service first runs; missing is
+            // not a failure, switched off is.
+            channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
+        } else {
+            true
+        }
+    }
+    val backgroundSwitchOn = notificationConfig.backgroundService
+
+    var showBackgroundConfirm by remember { mutableStateOf(false) }
+    var showMicRationale by remember { mutableStateOf(false) }
+
+    fun openSettingsSafely(intent: Intent) {
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(
+                context,
+                "Could not open Settings on this phone",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    // Point-of-use permission requests (M-34): each Fix asks for the
+    // permission it needs, here, instead of dead-ending in Settings.
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                context,
+                "Microphone permission not granted — calls will have no outgoing audio",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        refreshTick++
+    }
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.syncDeviceContacts()
+        } else {
+            Toast.makeText(
+                context,
+                "Contact permission not granted — caller names may not be shown",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        refreshTick++
+    }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                context,
+                "Bluetooth permission not granted — headset audio may not work",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        refreshTick++
+    }
+
     val items = listOf(
         ReliableStatusItem(
             title = "Notification Permission",
@@ -212,7 +312,7 @@ fun ReliableIncomingCenterScreen(
                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 }
-                context.startActivity(intent)
+                openSettingsSafely(intent)
             }
         ),
         ReliableStatusItem(
@@ -220,10 +320,14 @@ fun ReliableIncomingCenterScreen(
             description = "Active SIP account must be registered with the server registrar to route incoming calls.",
             icon = Icons.Default.AccountCircle,
             isOk = isSipRegistered,
-            failureReason = if (activeAccount == null) "No SIP account configured" else "SIP account not registered (${activeAccount?.status})",
+            failureReason = if (accounts.isEmpty()) "No SIP account configured — tap Fix to add one" else "No SIP account is registered",
             fixAction = {
-                if (activeAccount != null) {
-                    viewModel.testAccountRegistration(activeAccount!!)
+                if (accounts.isEmpty()) {
+                    onNavigateToAddAccount()
+                } else {
+                    val toTest = accounts.firstOrNull { it.status != "Registered" }
+                        ?: activeAccount ?: accounts.first()
+                    viewModel.testAccountRegistration(toTest)
                 }
             }
         ),
@@ -232,7 +336,7 @@ fun ReliableIncomingCenterScreen(
             description = "Must be exempted from OS Doze mode so Android does not suspend background sockets.",
             icon = Icons.Default.BatteryChargingFull,
             isOk = hasBatteryExemption,
-            failureReason = "Battery optimization may interfere with background incoming calls",
+            failureReason = if (batteryExempt == null) "Battery status unknown" else "Battery optimization may interfere with background incoming calls",
             fixAction = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     try {
@@ -241,8 +345,9 @@ fun ReliableIncomingCenterScreen(
                         }
                         context.startActivity(intent)
                     } catch (_: Exception) {
-                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        context.startActivity(intent)
+                        openSettingsSafely(
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        )
                     }
                 }
             }
@@ -253,12 +358,7 @@ fun ReliableIncomingCenterScreen(
             icon = Icons.Default.Mic,
             isOk = hasMic,
             failureReason = "Microphone permission not granted",
-            fixAction = {
-                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", context.packageName, null)
-                }
-                context.startActivity(intent)
-            }
+            fixAction = { showMicRationale = true }
         ),
         ReliableStatusItem(
             title = "Network Connectivity",
@@ -290,12 +390,11 @@ fun ReliableIncomingCenterScreen(
                 } catch (_: Exception) {
                     // Fall back to the app's Settings page if the
                     // special-access screen is missing on this device.
-                    try {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
-                        }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
+                    openSettingsSafely(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                        )
                 }
             }
         ),
@@ -325,12 +424,11 @@ fun ReliableIncomingCenterScreen(
                         try {
                             context.startActivity(Intent(TelecomManager.ACTION_SHOW_CALL_SETTINGS))
                         } catch (_: Exception) {
-                            try {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
+                            openSettingsSafely(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                )
                         }
                     }
                     // Missing / failed: the registration check itself
@@ -355,12 +453,11 @@ fun ReliableIncomingCenterScreen(
                             }
                             refreshTick++
                         } else if (telecomPermissionDenied) {
-                            try {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                }
-                                context.startActivity(intent)
-                            } catch (_: Exception) {}
+                            openSettingsSafely(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                )
                         } else {
                             telecomPermissionLauncher.launch(android.Manifest.permission.READ_PHONE_NUMBERS)
                         }
@@ -372,18 +469,22 @@ fun ReliableIncomingCenterScreen(
             title = "Background Call Service",
             description = "Keeps the app running in the background so incoming calls arrive even when Ringiva is closed.",
             icon = Icons.Default.PlayCircle,
-            isOk = isKeepAliveRunning,
-            failureReason = "Background service is not running — incoming calls may be missed",
+            isOk = isKeepAliveRunning && backgroundSwitchOn,
+            failureReason = if (!backgroundSwitchOn) {
+                "Background service is switched off in Settings → Notifications"
+            } else {
+                "Background service is not running — incoming calls may be missed"
+            },
             fixAction = {
-                // FIX (1.1.19): this Fix exists to make the background
-                // service run. If the user turned its notification off
-                // in Settings → Notifications, the service cannot start
-                // without the switch lying about it — so tapping Fix
-                // turns the switch back ON first, then starts it.
-                viewModel.preferences.updateNotificationConfig(
-                    viewModel.preferences.notificationConfig.value.copy(backgroundService = true)
-                )
-                SipKeepAliveService.start(context)
+                // M-14: never flip the user's switch silently. If it
+                // is off, ask first (dialog below); if it is already
+                // on, just start the service.
+                if (backgroundSwitchOn) {
+                    SipKeepAliveService.start(context)
+                    refreshTick++
+                } else {
+                    showBackgroundConfirm = true
+                }
             }
         ),
         ReliableStatusItem(
@@ -401,13 +502,53 @@ fun ReliableIncomingCenterScreen(
                 } catch (_: Exception) {
                     // Fall back to the app's Settings page if the
                     // overlay screen is missing on this device.
-                    try {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
-                        }
-                        context.startActivity(intent)
-                    } catch (_: Exception) {}
+                    openSettingsSafely(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                        )
                 }
+            }
+        ),
+        ReliableStatusItem(
+            title = "Contacts Access",
+            description = "Lets Ringiva show caller names and favourite exceptions for incoming calls.",
+            icon = Icons.Default.Contacts,
+            isOk = hasContacts,
+            failureReason = "Contact permission not granted — caller names may not be shown",
+            fixAction = {
+                contactsPermissionLauncher.launch(android.Manifest.permission.READ_CONTACTS)
+            }
+        ),
+        ReliableStatusItem(
+            title = "Bluetooth Access",
+            description = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                "Needed to use a Bluetooth headset for call audio."
+            } else {
+                "Not needed on this Android version."
+            },
+            icon = Icons.Default.Bluetooth,
+            isOk = hasBluetooth,
+            failureReason = "Bluetooth permission not granted — headset audio may not work",
+            fixAction = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    bluetoothPermissionLauncher.launch(
+                        android.Manifest.permission.BLUETOOTH_CONNECT
+                    )
+                }
+            }
+        ),
+        ReliableStatusItem(
+            title = "Incoming Call Notification Channel",
+            description = "The high-priority channel incoming calls alert through. It is created when the call service first runs.",
+            icon = Icons.Default.NotificationsActive,
+            isOk = incomingChannelOk,
+            failureReason = "Incoming-call notification channel is switched off",
+            fixAction = {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+                openSettingsSafely(intent)
             }
         )
     )
@@ -464,7 +605,7 @@ fun ReliableIncomingCenterScreen(
                         )
                         if (isAllReady) {
                             Text(
-                                text = "All system permissions, battery exemptions, and SIP network sockets are verified. Ringiva is fully prepared to receive incoming calls when backgrounded or locked.",
+                                text = "All checks above pass. Ringiva is prepared to receive incoming calls when backgrounded or locked.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -519,7 +660,7 @@ fun ReliableIncomingCenterScreen(
                                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                     data = Uri.fromParts("package", context.packageName, null)
                                 }
-                                context.startActivity(intent)
+                                openSettingsSafely(intent)
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier.height(34.dp)
@@ -608,5 +749,78 @@ fun ReliableIncomingCenterScreen(
                 }
             }
         }
+    }
+
+    // M-14: turning the background-service switch back on needs the
+    // user's say-so, in the app's existing dialog style.
+    if (showBackgroundConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBackgroundConfirm = false },
+            title = { Text("Turn On Background Service?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "The background service is switched off in Settings → Notifications. " +
+                        "Turning it on keeps Ringiva ready for incoming calls while the app is closed."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBackgroundConfirm = false
+                        viewModel.preferences.updateNotificationConfig(
+                            viewModel.preferences.notificationConfig.value.copy(
+                                backgroundService = true
+                            )
+                        )
+                        SipKeepAliveService.start(context)
+                        refreshTick++
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Text("Turn On")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackgroundConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    // M-34: microphone rationale before the system prompt.
+    if (showMicRationale) {
+        AlertDialog(
+            onDismissRequest = { showMicRationale = false },
+            title = { Text("Microphone Access", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Ringiva needs the microphone so the other side can hear you on calls. " +
+                        "Without it, calls connect with no outgoing audio."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showMicRationale = false
+                        micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicRationale = false }) {
+                    Text("Not Now")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 }

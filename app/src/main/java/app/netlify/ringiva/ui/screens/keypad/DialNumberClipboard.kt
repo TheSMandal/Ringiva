@@ -23,7 +23,7 @@ fun sanitizePastedNumber(raw: String): String? {
     ) return null
     val digits = trimmed.filter { it.isDigit() }
     if (digits.length !in 3..15) return null
-    return (if (trimmed.startsWith("+")) "+" else "") + digits
+    return (if (trimmed.trimStart('(', ' ').startsWith("+")) "+" else "") + digits
 }
 
 /** Reads the clipboard and returns a dialable number, or null. */

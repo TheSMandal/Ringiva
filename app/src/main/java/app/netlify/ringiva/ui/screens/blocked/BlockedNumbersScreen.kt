@@ -1,6 +1,9 @@
 package app.netlify.ringiva.ui.screens.blocked
 
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,8 +14,10 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,10 +36,16 @@ fun BlockedNumbersScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val blockedList by viewModel.blockedNumbers.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
-    var inputPattern by remember { mutableStateOf("") }
-    var inputLabel by remember { mutableStateOf("") }
+    var inputPattern by rememberSaveable { mutableStateOf("") }
+    var inputLabel by rememberSaveable { mutableStateOf("") }
+    // M-05: the rule type the user picked (Number / Prefix /
+    // Anonymous / SipUri). The engine already matches all four;
+    // before this picker only Number/SipUri could ever be created.
+    var inputType by rememberSaveable { mutableStateOf("Number") }
+    var itemToUnblock by remember { mutableStateOf<BlockedNumberEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -121,7 +132,11 @@ fun BlockedNumbersScreen(
                                     )
                                     Column {
                                         Text(
-                                            text = item.pattern,
+                                            text = if (item.blockType == "Anonymous") {
+                                                "Anonymous callers"
+                                            } else {
+                                                item.pattern
+                                            },
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp
                                         )
@@ -133,7 +148,7 @@ fun BlockedNumbersScreen(
                                     }
                                 }
 
-                                IconButton(onClick = { viewModel.unblock(item) }) {
+                                IconButton(onClick = { itemToUnblock = item }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Unblock")
                                 }
                             }
@@ -145,19 +160,82 @@ fun BlockedNumbersScreen(
     }
 
     if (showAddDialog) {
+        val trimmedPattern = inputPattern.trim()
+        val effectivePattern = if (inputType == "Anonymous") "Anonymous" else trimmedPattern
+        val isDuplicate = blockedList.any {
+            it.blockType == inputType &&
+                it.pattern.trim().equals(effectivePattern, ignoreCase = true)
+        }
+        val canBlock = (inputType == "Anonymous" || trimmedPattern.isNotBlank()) && !isDuplicate
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text("Block Number or SIP URI", fontWeight = FontWeight.Bold) },
+            title = { Text("Add Block Rule", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = inputPattern,
-                        onValueChange = { inputPattern = it },
-                        label = { Text("Number / SIP URI / Prefix") },
-                        placeholder = { Text("e.g. +1800... or spam@domain.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "Number" to "Number",
+                            "Prefix" to "Prefix",
+                            "Anonymous" to "Anonymous",
+                            "SipUri" to "SIP URI"
+                        ).forEach { (type, label) ->
+                            FilterChip(
+                                selected = inputType == type,
+                                onClick = { inputType = type },
+                                label = { Text(label, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+                    if (inputType == "Anonymous") {
+                        Text(
+                            text = "All anonymous and withheld-number callers will be blocked.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = inputPattern,
+                            onValueChange = { inputPattern = it },
+                            label = {
+                                Text(
+                                    when (inputType) {
+                                        "Prefix" -> "Number Prefix"
+                                        "SipUri" -> "SIP URI"
+                                        else -> "Phone Number"
+                                    }
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    when (inputType) {
+                                        "Prefix" -> "e.g. +1800"
+                                        "SipUri" -> "e.g. spam@domain.com"
+                                        else -> "e.g. +919876543210"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            isError = isDuplicate,
+                            supportingText = if (isDuplicate) {
+                                { Text("This rule is already in the blocked list") }
+                            } else null,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (inputType == "Anonymous" && isDuplicate) {
+                        Text(
+                            text = "Anonymous callers are already blocked",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     OutlinedTextField(
                         value = inputLabel,
                         onValueChange = { inputLabel = it },
@@ -171,14 +249,25 @@ fun BlockedNumbersScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (inputPattern.isNotBlank()) {
-                            viewModel.blockNumber(inputPattern, inputLabel.ifBlank { "Blocked" })
+                        if (isDuplicate) {
+                            Toast.makeText(
+                                context,
+                                "This rule is already in the blocked list",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else if (canBlock) {
+                            viewModel.blockNumber(
+                                effectivePattern,
+                                inputLabel.trim().ifBlank { "Blocked" },
+                                inputType
+                            )
                             inputPattern = ""
                             inputLabel = ""
+                            inputType = "Number"
                             showAddDialog = false
                         }
                     },
-                    enabled = inputPattern.isNotBlank()
+                    enabled = canBlock
                 ) {
                     Text("Block")
                 }
@@ -187,7 +276,51 @@ fun BlockedNumbersScreen(
                 TextButton(onClick = { showAddDialog = false }) {
                     Text("Cancel")
                 }
-            }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
+    // M-16: unblocking asks first, in the same dialog style as the
+    // contact-delete confirmation.
+    itemToUnblock?.let { item ->
+        AlertDialog(
+            onDismissRequest = { itemToUnblock = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Block,
+                    contentDescription = null,
+                    tint = RingivaCallRed,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text("Unblock?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (item.blockType == "Anonymous") {
+                        "Anonymous callers will be able to call you again."
+                    } else {
+                        "'${item.pattern}' will be able to call you again."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.unblock(item)
+                        itemToUnblock = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Unblock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemToUnblock = null }) {
+                    Text("Cancel")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
         )
     }
 }

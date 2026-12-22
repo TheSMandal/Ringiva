@@ -14,7 +14,6 @@ fun CallTransferDialog(
     onTransfer: (String, Boolean) -> Unit
 ) {
     var targetInput by remember { mutableStateOf("") }
-    var isAttended by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -37,23 +36,13 @@ fun CallTransferDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Attended Transfer (Consultative)")
-                    Switch(
-                        checked = isAttended,
-                        onCheckedChange = { isAttended = it }
-                    )
-                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     if (targetInput.isNotBlank()) {
-                        onTransfer(targetInput, isAttended)
+                        onTransfer(targetInput, false)
                     }
                 },
                 enabled = targetInput.isNotBlank()

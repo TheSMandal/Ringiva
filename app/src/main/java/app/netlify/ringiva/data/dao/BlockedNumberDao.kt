@@ -12,7 +12,7 @@ interface BlockedNumberDao {
     @Query("SELECT * FROM blocked_numbers")
     suspend fun getAllBlockedList(): List<BlockedNumberEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBlocked(blocked: BlockedNumberEntity): Long
 
     @Delete

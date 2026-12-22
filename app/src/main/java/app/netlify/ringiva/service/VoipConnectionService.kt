@@ -3,6 +3,7 @@ package app.netlify.ringiva.service
 import android.net.Uri
 import android.telecom.Connection
 import android.telecom.ConnectionRequest
+import android.telecom.CallAudioState
 import android.telecom.ConnectionService
 import android.telecom.DisconnectCause
 import android.telecom.PhoneAccountHandle
@@ -250,16 +251,63 @@ class VoipConnectionService : ConnectionService() {
             SipEngine.getInstance(applicationContext).endCall()
         }
 
+        // FIX (1.1.25, M-20): absolute hold/unhold. Both callbacks
+        // used to toggleHold(), so any desync between Telecom and
+        // the in-app button inverted the hold state.
         override fun onHold() {
             super.onHold()
             setOnHold()
-            SipEngine.getInstance(applicationContext).toggleHold()
+            SipEngine.getInstance(applicationContext).setHoldAbsolute(true)
         }
 
         override fun onUnhold() {
             super.onUnhold()
             setActive()
-            SipEngine.getInstance(applicationContext).toggleHold()
+            SipEngine.getInstance(applicationContext).setHoldAbsolute(false)
+        }
+
+        /**
+         * FIX (1.1.25, R-02): CAPABILITY_MUTE was advertised with no
+         * handler, so muting from the system call UI, a Bluetooth
+         * headset or a car showed muted while the SIP mic kept
+         * sending. Absolute set (never toggle) into the engine.
+         */
+        override fun onMuteStateChanged(isMuted: Boolean) {
+            super.onMuteStateChanged(isMuted)
+            SipEngine.getInstance(applicationContext).setMuteAbsolute(isMuted)
+        }
+
+        /**
+         * FIX (1.1.25, R-02/M-19): the system/BT route is synced into
+         * the engine router. Only an actual change is applied, so
+         * this cannot fight the in-app Speaker button in a loop:
+         * routing updates session flags, and a callback that already
+         * matches them is a no-op.
+         */
+        override fun onCallAudioStateChanged(state: CallAudioState?) {
+            super.onCallAudioStateChanged(state)
+            val route = state?.route ?: return
+            val engine = SipEngine.getInstance(applicationContext)
+            val session = engine.activeCall.value ?: return
+            val router = engine.audioRouter ?: return
+            when (route) {
+                CallAudioState.ROUTE_SPEAKER ->
+                    if (!session.isSpeakerOn) router.routeAudioToSpeaker(true)
+                CallAudioState.ROUTE_BLUETOOTH ->
+                    if (!session.isBluetoothOn) {
+                        if (!router.routeAudioToBluetooth()) router.routeAudioToEarpiece()
+                    }
+                CallAudioState.ROUTE_EARPIECE ->
+                    if (session.isSpeakerOn || session.isBluetoothOn) {
+                        router.routeAudioToEarpiece()
+                    }
+                // ROUTE_WIRED_HEADSET: the OS owns the wired path.
+                else -> Unit
+            }
+            // Telecom also reports mute here on some devices.
+            if (state.isMuted != session.isMuted) {
+                engine.setMuteAbsolute(state.isMuted)
+            }
         }
     }
 }

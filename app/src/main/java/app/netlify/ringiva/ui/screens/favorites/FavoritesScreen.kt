@@ -67,7 +67,7 @@ fun FavoritesScreen(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "FAVORITES & SPEED DIAL",
+                    text = "FAVORITES",
                     fontSize = 13.sp,
                     letterSpacing = 1.2.sp,
                     fontWeight = FontWeight.Bold,
@@ -136,7 +136,7 @@ fun FavoriteGridCard(
 ) {
     val avatarColor = remember(contact) {
         try {
-            Color(android.graphics.Color.parseColor(contact.avatarColorHex))
+            Color(app.netlify.ringiva.data.SafeColor.parseArgbOrNull(contact.avatarColorHex) ?.toInt() ?: 0xFF757575.toInt())
         } catch (_: Throwable) {
             RingivaGreen
         }
