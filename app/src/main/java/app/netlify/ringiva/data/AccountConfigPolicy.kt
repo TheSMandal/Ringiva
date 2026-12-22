@@ -100,12 +100,14 @@ object AccountConfigPolicy {
         }
 
     /** Normalised IP version; anything unknown is IPv4 (today). */
-    fun normalizeIpVersion(raw: String): String =
-        when (raw.trim().uppercase()) {
-            "IPV6" -> "IPv6"
-            "DUAL" -> "Dual"
+    fun normalizeIpVersion(raw: String): String {
+        val v = raw.trim().uppercase()
+        return when {
+            v == "IPV6" -> "IPv6"
+            v.startsWith("DUAL") -> "Dual"
             else -> "IPv4"
         }
+    }
 
     /**
      * CLI safe for a P-Asserted-Identity header value: digits, +,
@@ -113,10 +115,13 @@ object AccountConfigPolicy {
      * Anything else (spaces, quotes, angle brackets, controls) is
      * stripped so the header can never break SIP framing.
      */
-    fun sanitizeCallerId(raw: String): String =
-        raw.trim()
-            .filter { it.isLetterOrDigit() || it in "+*#-._~" }
+    fun sanitizeCallerId(raw: String): String {
+        val cleaned = raw.trim()
+            .filter { it.isDigit() || it in "+*#" }
             .take(64)
+        // A bare "+" or punctuation-only value is not a CLI.
+        return if (cleaned.any { it.isDigit() }) cleaned else ""
+    }
 
     fun effective(
         account: SipAccountEntity,

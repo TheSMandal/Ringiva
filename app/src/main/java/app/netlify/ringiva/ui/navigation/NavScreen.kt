@@ -29,7 +29,10 @@ sealed class NavScreen(val route: String) {
         /**
          * Every screen that can sit on the back stack, by route.
          */
-        private val BY_ROUTE: Map<String, NavScreen> = listOf(
+        // Lazy: eager init NPEs — companion init runs during
+        // NavScreen class init before every nested object field is
+        // assigned (proven by NavScreenRestoreTest on CI).
+        private val BY_ROUTE: Map<String, NavScreen> by lazy { listOf(
             Dial, Contacts, Favorites, Settings,
             SipAccounts, AddEditAccount, DialPadCustomizer,
             CallerIdCustomizer, SipDiagnostics, NetworkDiagnostics,
@@ -37,7 +40,7 @@ sealed class NavScreen(val route: String) {
             DndSettings, NotificationSettings, AudioQualitySettings,
             RingtoneSettings, CodecsSettings, CountryDialingSettings,
             About
-        ).associateBy { it.route }
+        ).associateBy { it.route } }
 
         fun fromRoute(route: String): NavScreen? = BY_ROUTE[route]
 
