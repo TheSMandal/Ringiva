@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.sp
 import app.netlify.ringiva.data.DeviceContactsHelper
 import app.netlify.ringiva.data.SipUriUtils
 import app.netlify.ringiva.data.entity.ContactEntity
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.netlify.ringiva.ui.components.RingivaLogo
 import app.netlify.ringiva.ui.components.SaveContactFlowHost
@@ -69,13 +68,14 @@ fun ContactsScreen(
     // selection after a confirmation, ✕ clears and exits. Before
     // this fix ✓ and ✕ both just exited — selecting did nothing.
     var selectMode by rememberSaveable { mutableStateOf(false) }
-    val selectedIdsState: MutableState<Set<Long>> = rememberSaveable(
-        saver = listSaver<Set<Long>, Long>(
-            save = { it.toList() },
-            restore = { it.toSet() }
-        )
-    ) { mutableStateOf<Set<Long>>(emptySet()) }
-    var selectedIds by selectedIdsState
+    // Selection survives process death as a comma-joined id list
+    // (plain saveable String; the custom-saver delegate form does not
+    // resolve in this Compose version).
+    var selectedIdsCsv by rememberSaveable { mutableStateOf("") }
+    var selectedIds: Set<Long>
+        get() = if (selectedIdsCsv.isEmpty()) emptySet()
+        else selectedIdsCsv.split(",").mapNotNull { it.toLongOrNull() }.toSet()
+        set(value) { selectedIdsCsv = value.joinToString(",") }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var bulkDeletePendingPermission by remember { mutableStateOf(false) }
 
