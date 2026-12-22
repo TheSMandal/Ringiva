@@ -72,10 +72,10 @@ fun ContactsScreen(
     // (plain saveable String; the custom-saver delegate form does not
     // resolve in this Compose version).
     var selectedIdsCsv by rememberSaveable { mutableStateOf("") }
-    var selectedIds: Set<Long>
-        get() = if (selectedIdsCsv.isEmpty()) emptySet()
+    val selectedIds: Set<Long> =
+        if (selectedIdsCsv.isEmpty()) emptySet()
         else selectedIdsCsv.split(",").mapNotNull { it.toLongOrNull() }.toSet()
-        set(value) { selectedIdsCsv = value.joinToString(",") }
+    fun setSelectedIds(ids: Set<Long>) { selectedIdsCsv = ids.joinToString(",") }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var bulkDeletePendingPermission by remember { mutableStateOf(false) }
 
@@ -123,7 +123,7 @@ fun ContactsScreen(
                 Toast.LENGTH_SHORT
             ).show()
             selectMode = false
-            selectedIds = emptySet()
+            setSelectedIds(emptySet())
         } else {
             bulkDeletePendingPermission = false
             Toast.makeText(
@@ -210,7 +210,7 @@ fun ContactsScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                     selectMode = false
-                                    selectedIds = emptySet()
+                                    setSelectedIds(emptySet())
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -246,7 +246,7 @@ fun ContactsScreen(
                                 .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                                 .clickable {
                                     selectMode = false
-                                    selectedIds = emptySet()
+                                    setSelectedIds(emptySet())
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -484,11 +484,13 @@ fun ContactsScreen(
                                 isSelected = contact.id in selectedIds,
                                 onClick = {
                                     if (selectMode) {
-                                        selectedIds = if (contact.id in selectedIds) {
-                                            selectedIds - contact.id
-                                        } else {
-                                            selectedIds + contact.id
-                                        }
+                                        setSelectedIds(
+                                            if (contact.id in selectedIds) {
+                                                selectedIds - contact.id
+                                            } else {
+                                                selectedIds + contact.id
+                                            }
+                                        )
                                     } else {
                                         selectedContactForDetail = contact
                                     }
@@ -633,7 +635,7 @@ fun ContactsScreen(
                                 Toast.LENGTH_SHORT
                             ).show()
                             selectMode = false
-                            selectedIds = emptySet()
+                            setSelectedIds(emptySet())
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
