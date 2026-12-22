@@ -656,10 +656,10 @@ object SipEngine {
 
                 regConfig.registrarUri = registrarUri
 
-                regConfig.timeoutSec = effective.timeoutSec
-                regConfig.retryIntervalSec = effective.retryIntervalSec
-                regConfig.firstRetryIntervalSec = effective.firstRetryIntervalSec
-                regConfig.delayBeforeRefreshSec = effective.delayBeforeRefreshSec
+                regConfig.timeoutSec = effective.timeoutSec.toLong()
+                regConfig.retryIntervalSec = effective.retryIntervalSec.toLong()
+                regConfig.firstRetryIntervalSec = effective.firstRetryIntervalSec.toLong()
+                regConfig.delayBeforeRefreshSec = effective.delayBeforeRefreshSec.toLong()
 
                 try {
                     // FIX (1.1.17, DialDuo parity): do NOT use STUN for SIP

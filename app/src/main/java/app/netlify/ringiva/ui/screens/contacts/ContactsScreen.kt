@@ -69,12 +69,13 @@ fun ContactsScreen(
     // selection after a confirmation, ✕ clears and exits. Before
     // this fix ✓ and ✕ both just exited — selecting did nothing.
     var selectMode by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by rememberSaveable(
+    val selectedIdsState: MutableState<Set<Long>> = rememberSaveable(
         saver = listSaver<Set<Long>, Long>(
             save = { it.toList() },
             restore = { it.toSet() }
         )
     ) { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedIds by selectedIdsState
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var bulkDeletePendingPermission by remember { mutableStateOf(false) }
 
