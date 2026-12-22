@@ -60,7 +60,7 @@ class CallerIdIndex(entries: List<Entry>) {
             if (key.isEmpty()) return
             if (!map.containsKey(key)) {
                 map[key] = entry
-            } else if (map[key]?.id != entry.id) {
+            } else if (map[key] !== entry) {
                 map[key] = null // ambiguous: resolves to nobody
             }
         }

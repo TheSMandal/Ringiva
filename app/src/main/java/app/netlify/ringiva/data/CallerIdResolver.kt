@@ -29,13 +29,16 @@ class CallerIdResolver private constructor(private val appContext: Context?) {
 
     private data class Snapshot(
         val index: CallerIdIndex,
-        val byId: Map<Long, ContactEntity>,
+        // Keyed by Entry identity, not contact id: id-keying silently
+        // returned the wrong contact whenever two cached entities
+        // shared an id (e.g. unsaved id=0 entities).
+        val byEntry: java.util.IdentityHashMap<CallerIdIndex.Entry, ContactEntity>,
         val loadedAtMs: Long
     )
 
     @Volatile
     private var snapshot: Snapshot =
-        Snapshot(CallerIdIndex(emptyList()), emptyMap(), 0L)
+        Snapshot(CallerIdIndex(emptyList()), java.util.IdentityHashMap(), 0L)
 
     companion object {
         private const val TAG = "CallerIdResolver"
@@ -71,9 +74,11 @@ class CallerIdResolver private constructor(private val appContext: Context?) {
                 isFavorite = contact.isFavorite
             )
         }
+        val byEntry = java.util.IdentityHashMap<CallerIdIndex.Entry, ContactEntity>()
+        entries.forEachIndexed { i, entry -> byEntry[entry] = contacts[i] }
         snapshot = Snapshot(
             index = CallerIdIndex(entries),
-            byId = contacts.associateBy { it.id },
+            byEntry = byEntry,
             loadedAtMs = System.currentTimeMillis()
         )
         SipLogger.log(
@@ -97,7 +102,7 @@ class CallerIdResolver private constructor(private val appContext: Context?) {
     }
 
     private fun entityFor(entry: CallerIdIndex.Entry?): ContactEntity? =
-        entry?.let { snapshot.byId[it.id] }
+        entry?.let { snapshot.byEntry[it] }
 
     /**
      * Instant in-memory resolution. Safe on any thread, including
@@ -183,7 +188,7 @@ class CallerIdResolver private constructor(private val appContext: Context?) {
     /** Dialpad substring matching over the precomputed index. */
     fun findMatchesForDialpad(query: String, limit: Int = 3): List<ContactEntity> =
         snapshot.index.findMatchesForDialpad(query, limit)
-            .mapNotNull { snapshot.byId[it.id] }
+            .mapNotNull { snapshot.byEntry[it] }
 
     /**
      * Fallback lookup in the Android Contacts Provider, used when

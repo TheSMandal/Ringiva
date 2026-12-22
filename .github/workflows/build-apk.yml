@@ -13,22 +13,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      # JDK 21: Robolectric needs it for SDK 36 sandboxes (audit M-37).
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
 
-      # Audit M-37: CI must run the unit tests so regressions are caught
-      # before release. First wired non-gating (continue-on-error) while
-      # the suite's CI behaviour is proven; flip to gating once green.
+      # Audit M-37: CI runs the unit tests as a release gate — a red
+      # suite fails the build before any APK is produced.
       - name: Run unit tests
-        continue-on-error: true
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Upload unit test reports
