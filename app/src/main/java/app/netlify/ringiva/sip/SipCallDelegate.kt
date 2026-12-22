@@ -337,12 +337,26 @@ class SipCallDelegate(
                         // 2. Remote call -> speaker/earpiece playback
                         callAudio.startTransmit(adm.playbackDevMedia)
 
-                        // Apply software/hardware gain: TX = mic -> remote
-                        // (what the other side hears); RX = remote -> us
-                        // (listening volume, DialDuo parity: 4.2f -> 1.4x).
-                        callAudio.adjustTxLevel(SipAudioController.MIC_GAIN_REAL)
+                        // Call-port gains (FIX 1.1.24, PJSUA2 docs):
+                        // adjustRxLevel = mic -> remote (what the other
+                        // side hears; 0 while muted so a mute tapped
+                        // before media was ACTIVE, or an unhold
+                        // re-INVITE while muted, stays muted);
+                        // adjustTxLevel = remote -> us (listening
+                        // volume, DialDuo parity: 4.2f -> 1.4x). The
+                        // old mapping was swapped (mic really ran at
+                        // 1.4x, listening at 1.15x) — see
+                        // CallAudioLevelPolicy.
                         callAudio.adjustRxLevel(
-                            SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                            CallAudioLevelPolicy.micToRemoteLevel(
+                                SipEngine.activeCall.value?.isMuted == true,
+                                SipAudioController.MIC_GAIN_REAL
+                            )
+                        )
+                        callAudio.adjustTxLevel(
+                            CallAudioLevelPolicy.remoteToUsLevel(
+                                SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                            )
                         )
 
                         // If the user already tapped Record, feed the

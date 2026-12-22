@@ -48,25 +48,25 @@ object SipEngine {
     private const val TAG = "RingivaSipEngine"
 
     /**
-     * PJSIP software echo-canceller tail, in milliseconds, applied ONLY
-     * when the user turns AEC on in Settings → Call Quality. 200 is the
-     * pjsua default tail. The canceller is the Speex AEC: the only
-     * software EC compiled into libpjsua2.so (no WebRTC AEC in this
-     * build, verified from the .so's strings).
+     * PJSIP software echo-canceller tails, in milliseconds. The
+     * canceller is the Speex AEC: the only software EC compiled into
+     * libpjsua2.so (no WebRTC AEC in this build, verified from the
+     * .so's strings).
      *
-     * FIX (1.1.23): software EC is OFF by default (medConfig ecTailLen
-     * = 0, preference default off, one-time preference reset). Running
-     * the Speex canceller on top of the phone HAL's own AEC/NS/AGC
-     * (MODE_IN_COMMUNICATION) double-processed the TX path: the remote
-     * party heard Samim's voice garbled/cut/tangled on both earpiece
-     * and loudspeaker, while echo/repeat reduced. DialDuo keeps this
-     * exact canceller off for the same reason ("the bundled software
-     * EC crashes/distorts; rely on device processing"). The Settings
-     * toggle stays: ON re-applies this 200 ms tail if loudspeaker echo
-     * returns.
+     * FIX (1.1.23): the full 200 ms tail everywhere, running on top of
+     * the phone HAL's own AEC/NS/AGC (MODE_IN_COMMUNICATION),
+     * double-processed the TX path: the remote party heard Samim's
+     * voice garbled/cut/tangled on both earpiece and loudspeaker.
+     * v1.1.23 turned software EC off by default; Samim's phone test
+     * confirmed clear speech but a slight echo, and he ordered echo
+     * cancellation ON by default. FIX (1.1.24): AEC is ON by default
+     * with a route-aware tail — full 200 ms only on the loudspeaker,
+     * gentle 80 ms on earpiece/wired/Bluetooth (see
+     * EchoCancellationPolicy). The Settings toggle stays: OFF turns
+     * software EC fully off on all routes.
      */
-    const val EC_TAIL_MS =
-        app.netlify.ringiva.data.preferences.EchoCancellationPolicy.EC_TAIL_MS
+    const val EC_TAIL_SPEAKER_MS =
+        app.netlify.ringiva.data.preferences.EchoCancellationPolicy.EC_TAIL_SPEAKER_MS
 
     /** Tail length last applied via AudDevManager.setEcOptions, or null if
      *  never applied in this process. Used so applyEchoCancellation only
@@ -324,18 +324,17 @@ object SipEngine {
                     medConfig.apply {
                         clockRate = 16000
                         sndClockRate = 48000
-                        // Echo cancellation: software EC OFF by default
-                        // (FIX 1.1.23, DialDuo parity). ecTailLen 0
-                        // disables PJSIP's Speex canceller; the phone
-                        // HAL's own AEC/NS/AGC (MODE_IN_COMMUNICATION)
-                        // handles echo. Running both double-processed
-                        // the TX path and the remote party heard the
-                        // voice garbled/cut/tangled (earpiece and
-                        // loudspeaker). The Settings → Call Quality AEC
-                        // toggle can still turn the Speex canceller on
-                        // (200 ms tail via setEcOptions) if loudspeaker
-                        // echo returns. ecOptions 0 =
-                        // PJMEDIA_ECHO_DEFAULT.
+                        // Echo cancellation: medConfig ecTailLen stays
+                        // 0 at endpoint creation so the device never
+                        // starts in the 200 ms state (FIX 1.1.23/1.1.24).
+                        // The per-call policy applies the route-aware
+                        // tail before bridging (AEC ON by default since
+                        // 1.1.24: 200 ms loudspeaker, gentle 80 ms
+                        // earpiece/wired/Bluetooth; Settings toggle OFF
+                        // = software EC fully off). ecOptions 0 =
+                        // PJMEDIA_ECHO_DEFAULT; this PJSIP generation
+                        // has no flag to disable the Speex
+                        // preprocess/suppressor separately.
                         ecOptions = 0
                         ecTailLen = 0
                         noVad = true
@@ -1032,13 +1031,22 @@ object SipEngine {
             // playback (speaker); TX = capture (mic) -> call.
             aud.startTransmit(playbackMedia)
             captureMedia.startTransmit(aud)
-            // Re-apply TX gain so a previous mute state is
-            // respected (0 = muted, MIC_GAIN_REAL otherwise),
-            // and the RX (listening) level (DialDuo parity).
+            // Re-apply gains, mute-aware (FIX 1.1.24): on the call
+            // port adjustRxLevel = mic -> remote (0 while muted, so
+            // mute survives route switch / unhold rebuilds) and
+            // adjustTxLevel = remote -> us (listening level). The old
+            // mapping was swapped — see CallAudioLevelPolicy.
             val session = _activeCall.value
-            aud.adjustTxLevel(if (session?.isMuted == true) 0f else SipAudioController.MIC_GAIN_REAL)
             aud.adjustRxLevel(
-                SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                CallAudioLevelPolicy.micToRemoteLevel(
+                    session?.isMuted == true,
+                    SipAudioController.MIC_GAIN_REAL
+                )
+            )
+            aud.adjustTxLevel(
+                CallAudioLevelPolicy.remoteToUsLevel(
+                    SipAudioController.callVolumeToPjsipLevel(SipAudioController.DEFAULT_RX_VOLUME)
+                )
             )
             // Recording: bridge both directions into the
             // recorder again if it is active.
@@ -1397,7 +1405,7 @@ object SipEngine {
         val newMute = !current
         // Optimistic UI: show the new state on this tap, immediately.
         // Before this, the button only changed colour after the PJSIP
-        // round-trip (call.info + adjustTxLevel on the worker thread),
+        // round-trip (call.info + level adjust on the worker thread),
         // so the tap looked late. The engine confirms it below, and
         // SipAudioController reverts this if the engine call fails.
         updateActiveCallSession { it.copy(isMuted = newMute) }
@@ -1890,14 +1898,14 @@ object SipEngine {
     }
 
     /**
-     * The user's echo-cancellation preference (default OFF since 1.1.23).
-     * Read from SharedPreferences; false when the engine has never been
-     * configured.
+     * The user's echo-cancellation preference (default ON since 1.1.24,
+     * route-aware tail). Read from SharedPreferences; true when the
+     * engine has never been configured.
      */
     fun isEchoCancellationEnabled(): Boolean = try {
         app.netlify.ringiva.data.preferences.RingivaPreferences(appContext).isEchoCancellationEnabled()
     } catch (_: Throwable) {
-        false
+        true
     }
 
     /**
@@ -1927,13 +1935,17 @@ object SipEngine {
     private fun applyEchoCancellationLocked() {
         registerCurrentThreadEx()
         val enabled = isEchoCancellationEnabled()
+        // Route-aware tail (FIX 1.1.24): full 200 ms only on the
+        // loudspeaker, gentle 80 ms elsewhere, 0 when the toggle is
+        // off. preferredAudioRoute is the reliable route source
+        // (currentAudioRouteName reports Bluetooth if any SCO device
+        // merely exists).
         val tail = app.netlify.ringiva.data.preferences.EchoCancellationPolicy
-            .desiredTailMs(enabled)
+            .desiredTailMs(enabled, preferredAudioRoute)
         try {
             val adm = endpoint?.audDevManager() ?: return
             // FIX (1.1.23): compare against the device's ACTUAL tail.
-            // When it already matches (the default OFF path: medConfig
-            // tail 0, preference off), setEcOptions is never called and
+            // When it already matches, setEcOptions is never called and
             // the sound device is never restarted for EC. Falls back to
             // the last-applied value if the readback fails.
             val currentTail = try { adm.ecTail } catch (_: Throwable) { lastAppliedEcTailMs }
@@ -1947,7 +1959,7 @@ object SipEngine {
             lastAppliedEcTailMs = tail
             SipLogger.log(
                 TAG,
-                if (enabled) "Echo cancellation enabled (Speex AEC, ${tail}ms tail)"
+                if (enabled) "Echo cancellation enabled (Speex AEC, ${tail}ms tail, route=$preferredAudioRoute)"
                 else "Echo cancellation disabled by user preference",
                 false
             )

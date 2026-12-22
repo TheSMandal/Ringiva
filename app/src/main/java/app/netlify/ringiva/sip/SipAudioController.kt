@@ -48,9 +48,13 @@ object SipAudioController {
                                 // is a SWIG platform type and can return null;
                                 // a null here used to abort the whole block.
                                 val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
-                                // adjustRxLevel = remote -> us (listening volume);
-                                // adjustTxLevel = mic -> remote. Do not swap them.
-                                aud?.adjustRxLevel(level)
+                                // Call-port directions (FIX 1.1.24, PJSUA2
+                                // docs): adjustTxLevel = remote voice into
+                                // the bridge = what we hear (listening);
+                                // adjustRxLevel = mic to remote. The old
+                                // mapping was swapped — see
+                                // CallAudioLevelPolicy.
+                                aud?.adjustTxLevel(CallAudioLevelPolicy.remoteToUsLevel(level))
                             }
                         }
                         SipLogger.log(TAG, "Call volume (listening) set to factor $factor (bridge level $level)")
@@ -76,11 +80,15 @@ object SipAudioController {
                                 mi.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
                                 // Null-safe typecast (see setCallVolume).
                                 val aud = AudioMedia.typecastFromMedia(call.getMedia(mi.index.toLong()))
-                                if (muted) {
-                                    aud?.adjustTxLevel(0f)
-                                } else {
-                                    aud?.adjustTxLevel(MIC_GAIN_REAL)
-                                }
+                                // Mute silences mic -> remote ONLY (FIX
+                                // 1.1.24): on the call port that direction
+                                // is adjustRxLevel (bridge -> call port).
+                                // The old adjustTxLevel(0f) muted what
+                                // Samim heard and left his mic open.
+                                // Listening level is never touched here.
+                                aud?.adjustRxLevel(
+                                    CallAudioLevelPolicy.micToRemoteLevel(muted, MIC_GAIN_REAL)
+                                )
                             }
                         }
                         SipEngine.updateActiveCallSession { it.copy(isMuted = muted) }

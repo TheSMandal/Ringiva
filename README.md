@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.23-22c55e.svg" alt="Version 1.1.23" />
+  <img src="https://img.shields.io/badge/version-1.1.24-22c55e.svg" alt="Version 1.1.24" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.24](#whats-new-in-1124)
 - [What's new in 1.1.23](#whats-new-in-1123)
 - [What's new in 1.1.22](#whats-new-in-1122)
 - [What's new in 1.1.21](#whats-new-in-1121)
@@ -67,6 +68,22 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.24
+
+- **Echo cancellation on by default, route-aware.** AEC is back on by
+  default to remove the slight echo heard with it fully off, but the
+  canceller tail now follows the audio route: full strength on the
+  loudspeaker, gentle on earpiece, wired headset and Bluetooth — so
+  your outgoing voice stays clear instead of garbled. The AEC switch
+  remains in Settings → Call Quality; turning it off disables the
+  software canceller on every route.
+- **Mute fixed.** Mute previously silenced what you heard while your
+  microphone stayed open. It now mutes your microphone only — the
+  other party hears silence, you keep hearing them — and stays muted
+  across earpiece/speaker switches and hold/un-hold. Call volume and
+  microphone/listening gains now run in their intended directions.
+  No UI changes. Installs over v1.1.23 without uninstall.
 
 ## What's new in 1.1.23
 
@@ -471,16 +488,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.23`).
+2. Open the latest release (for example `v1.1.24`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.23-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.23-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.23-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.23-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.23-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.24-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.24-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.24-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.24-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.24-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -599,7 +616,7 @@ excludes `*.jks` and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.23 (`versionCode` 25)
+- **Version:** 1.1.24 (`versionCode` 26)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

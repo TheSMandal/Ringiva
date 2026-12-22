@@ -129,15 +129,16 @@ class RingivaPreferences(context: Context) {
     private fun loadDisabledCodecIds(): Set<String> =
         prefs.getStringSet("codec_disabled_ids", emptySet())?.toSet() ?: emptySet()
 
-    // Echo cancellation (PJSIP software EC, Speex AEC). Default OFF
-    // since 1.1.23: running the Speex canceller on top of the phone
-    // HAL's own AEC/NS/AGC double-processed the TX path and the remote
-    // party heard the voice garbled/cut/tangled (earpiece and
-    // loudspeaker). DialDuo keeps this canceller off for the same
-    // reason. The preference genuinely reaches the engine —
-    // SipEngine.setEchoCancellation applies it via
+    // Echo cancellation (PJSIP software EC, Speex AEC). Default ON
+    // since 1.1.24 with a route-aware tail (full 200 ms loudspeaker,
+    // gentle 80 ms earpiece/wired/Bluetooth — see
+    // EchoCancellationPolicy): the old 200 ms-everywhere configuration
+    // double-processed TX speech on top of the phone HAL's own
+    // AEC/NS/AGC and garbled it, while fully OFF (1.1.23) left a
+    // slight echo on Samim's phone. The preference genuinely reaches
+    // the engine — SipEngine.setEchoCancellation applies it via
     // AudDevManager.setEcOptions — so the Settings toggle can still
-    // turn it on if loudspeaker echo returns.
+    // turn software EC fully off.
     private val _echoCancellationEnabled = MutableStateFlow(loadEchoCancellationEnabled())
     val echoCancellationEnabled: StateFlow<Boolean> = _echoCancellationEnabled.asStateFlow()
 
@@ -149,21 +150,22 @@ class RingivaPreferences(context: Context) {
     fun isEchoCancellationEnabled(): Boolean = _echoCancellationEnabled.value
 
     private fun loadEchoCancellationEnabled(): Boolean {
-        // One-time v1.1.23 migration: the old shipped default was ON
-        // (the defect state), so reset the saved preference to OFF
-        // once. The user can re-enable AEC in Settings → Call Quality
-        // afterwards; that choice then sticks (flag already set).
-        if (EchoCancellationPolicy.shouldResetPreference(
-                prefs.getBoolean("aec_default_off_migrated_1123", false)
+        // One-time v1.1.24 migration: v1.1.23 reset the saved
+        // preference to OFF; Samim ordered echo cancellation ON by
+        // default, so reset it to ON once. The user can turn AEC off
+        // in Settings → Call Quality afterwards; that choice then
+        // sticks (flag already set).
+        if (EchoCancellationPolicy.shouldResetPreferenceToOn(
+                prefs.getBoolean("aec_default_on_migrated_1124", false)
             )
         ) {
             prefs.edit()
-                .putBoolean("audio_ec_enabled", false)
-                .putBoolean("aec_default_off_migrated_1123", true)
+                .putBoolean("audio_ec_enabled", true)
+                .putBoolean("aec_default_on_migrated_1124", true)
                 .apply()
-            return false
+            return true
         }
-        return prefs.getBoolean("audio_ec_enabled", false)
+        return prefs.getBoolean("audio_ec_enabled", true)
     }
 
     // Incoming call ringtone (v1.1.9, Settings → Ringtone). The choice

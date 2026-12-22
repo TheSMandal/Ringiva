@@ -12,8 +12,8 @@ android {
     applicationId = "app.netlify.ringiva"
     minSdk = 24
     targetSdk = 36
-    versionCode = 25
-    versionName = "1.1.23"
+    versionCode = 26
+    versionName = "1.1.24"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
