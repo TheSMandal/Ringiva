@@ -14,6 +14,7 @@ import android.telecom.DisconnectCause
 import android.util.Log
 import app.netlify.ringiva.BuildConfig
 import app.netlify.ringiva.DeveloperConfig
+import app.netlify.ringiva.data.AccountConfigPolicy
 import app.netlify.ringiva.data.RingivaDatabase
 import app.netlify.ringiva.data.entity.CallRecordEntity
 import app.netlify.ringiva.data.entity.SipAccountEntity
@@ -180,6 +181,140 @@ object SipEngine {
         if (processBoundToNetwork && status != "Registering") {
             releaseProcessNetworkBinding(boundNetworkGeneration.get())
         }
+        // v1.1.26: retry bookkeeping for SRV target walk / Dual
+        // family alternation, and NAT64 forced-IPv6 failure revert.
+        when {
+            status == "Registered" -> regRetryAttempt.remove(accountId)
+            code in 400..699 || code == 0 && status == "Registration Failed" -> {
+                regRetryAttempt[accountId] = (regRetryAttempt[accountId] ?: 0) + 1
+                if (accountUsingIpv6[accountId] == true &&
+                    accountForceNat64Ipv6.remove(accountId)
+                ) {
+                    SipLogger.log(
+                        TAG,
+                        "NAT64 forced IPv6 registration failed for $accountId; " +
+                            "reverting to IPv4 CLAT for this network",
+                        true
+                    )
+                    accountConfigs[accountId]?.let { cfg ->
+                        engineScope.launch {
+                            try {
+                                addAccount(cfg)
+                            } catch (e: Throwable) {
+                                SipLogger.log(
+                                    TAG,
+                                    "NAT64 revert re-add failed for $accountId: ${e.message}",
+                                    true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * NAT64/SIP-ALG rewrite detected in a REGISTER response
+     * (v1.1.26, DialDuo 1cfa1dcf adapted): upgrade the account to a
+     * native IPv6 NAT64 transport + media, once per network. If a
+     * call is live the upgrade is deferred until it ends (the force
+     * flag stays set and addAccount picks it up on next recreate;
+     * endCall path re-checks via schedulePendingNat64Upgrades).
+     */
+    internal fun onNat64RewriteDetected(accountId: Long, rawMessage: String) {
+        if (accountUsingIpv6[accountId] == true) return
+        val matched = Nat64Policy.detectNat64Ipv6Rewrite(
+            rawMessage, accountNat64Prefix[accountId]
+        ) ?: return
+        if (!accountNat64UpgradeAttempted.add(accountId)) return
+        accountForceNat64Ipv6.add(accountId)
+        SipLogger.log(
+            TAG,
+            "NAT64 SIP-ALG rewrite detected for $accountId (matched=$matched) " +
+                "while on IPv4 — upgrading to native IPv6 NAT64 transport + media",
+            false
+        )
+        if (_activeCall.value == null && _incomingCall.value == null) {
+            triggerNat64UpgradeAsync(accountId)
+        } else {
+            SipLogger.log(
+                TAG,
+                "Deferring NAT64 IPv6 upgrade for $accountId until active call ends",
+                false
+            )
+        }
+    }
+
+    private fun triggerNat64UpgradeAsync(accountId: Long) {
+        engineScope.launch {
+            // Let the current REGISTER transaction settle first.
+            delay(1500L)
+            if (accountId !in accountForceNat64Ipv6) return@launch
+            if (accountUsingIpv6[accountId] == true) return@launch
+            if (_activeCall.value != null || _incomingCall.value != null) return@launch
+            val cfg = accountConfigs[accountId] ?: return@launch
+            // Fresh family data is required for NAT64 synthesis.
+            val host = SipRegistrar.resolveRegistrarHost(cfg)
+            SipDnsResolver.invalidateForRetry(host, cfg.transport)
+            SipDnsResolver.resolveAndCacheFamily(host)
+            if (cfg.dnsSrv) {
+                val cm = try {
+                    appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                        as? ConnectivityManager
+                } catch (_: Throwable) {
+                    null
+                }
+                SipDnsResolver.resolveAndCacheSrv(host, cfg.transport, cm, cm?.activeNetwork)
+            }
+            try {
+                addAccount(cfg)
+            } catch (e: Throwable) {
+                SipLogger.log(TAG, "NAT64 IPv6 upgrade failed for $accountId: ${e.message}", true)
+            }
+        }
+    }
+
+    /** Run deferred NAT64 upgrades after a call ends. */
+    internal fun schedulePendingNat64Upgrades() {
+        val pending = accountForceNat64Ipv6.filter { accId ->
+            accountUsingIpv6[accId] != true && accountConfigs.containsKey(accId)
+        }
+        pending.forEach { accId ->
+            SipLogger.log(TAG, "Running deferred NAT64 IPv6 upgrade for $accId", false)
+            triggerNat64UpgradeAsync(accId)
+        }
+    }
+
+    // ---- Endpoint STUN opt-in cache (M-18) ----
+    // Own prefs file: read synchronously at engine init before any
+    // DB load, written when an ICE account is added/removed.
+    private fun iceStunPrefs() = appContext.getSharedPreferences(
+        "ringiva_engine_nat", Context.MODE_PRIVATE
+    )
+
+    private fun cachedIceStunServer(): String? = try {
+        if (!::appContext.isInitialized) {
+            null
+        } else {
+            iceStunPrefs().getString("ice_stun_server", null)
+                ?.trim()?.takeIf { it.isNotBlank() }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun cacheIceStunServer(server: String?) {
+        try {
+            if (!::appContext.isInitialized) return
+            val editor = iceStunPrefs().edit()
+            if (server.isNullOrBlank()) {
+                editor.remove("ice_stun_server")
+            } else {
+                editor.putString("ice_stun_server", server.trim())
+            }
+            editor.apply()
+        } catch (_: Throwable) {}
     }
 
     internal fun currentRegEpoch(accountId: Long): Int = regEpoch[accountId] ?: 0
@@ -192,6 +327,28 @@ object SipEngine {
     @Volatile
     var lastCallError: String? = null
         internal set
+
+    /**
+     * NAT64/IPv6 state (v1.1.26, DialDuo 10290358 + 1cfa1dcf adapted).
+     * Per account: whether the live delegate sits on an IPv6
+     * transport, the link's NAT64 prefix, a forced-NAT64 upgrade
+     * request (set when a carrier middlebox rewrite is detected in a
+     * REGISTER response), and whether that upgrade was already
+     * attempted on this network (once per network, never a loop).
+     * All cleared when the default network handle changes.
+     */
+    private val accountUsingIpv6 = ConcurrentHashMap<Long, Boolean>()
+    private val accountNat64Prefix = ConcurrentHashMap<Long, String>()
+    private val accountForceNat64Ipv6 =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val accountNat64UpgradeAttempted =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    @Volatile
+    private var lastNat64NetworkHandle: Long = 0L
+
+    /** Registration retry counter per account (SRV target walk +
+     *  Dual-stack family alternation). Reset on success. */
+    private val regRetryAttempt = ConcurrentHashMap<Long, Int>()
 
     private val engineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var durationJob: Job? = null
@@ -385,15 +542,33 @@ object SipEngine {
                         // UI can own; 4 let orphaned calls pile up.
                         maxCalls = 2
                         // FIX (1.1.23, DialDuo 5363a0d): NO endpoint
-                        // STUN servers here. PJSIP probes uaConfig
-                        // STUN servers synchronously during libInit(),
-                        // stalling the PJSIP thread 10–16+ s on networks
-                        // that drop UDP STUN and timing out engine init
-                        // / account setup. Signalling STUN is already
-                        // disabled per account (sipStunUse), so the
-                        // endpoint list bought nothing. If ICE/TURN is
-                        // ever wired per account, STUN returns via the
-                        // account config, not endpoint uaConfig.
+                        // STUN servers by default. PJSIP probes
+                        // uaConfig STUN servers synchronously during
+                        // libInit(), stalling the PJSIP thread 10–16+ s
+                        // on networks that drop UDP STUN and timing
+                        // out engine init / account setup. Signalling
+                        // STUN stays disabled per account (sipStunUse).
+                        // FIX (1.1.26, M-18): the ONE exception is an
+                        // account that explicitly enabled ICE — media
+                        // STUN (srflx candidates) reads this endpoint
+                        // list, there is no per-account STUN field in
+                        // pjsua2, and the user opted into NAT
+                        // traversal knowingly. The server is cached
+                        // in prefs when such an account is saved/
+                        // loaded, so init stays synchronous and
+                        // DB-free; it takes effect from the next
+                        // engine start. stunIgnoreFailure keeps a
+                        // dead STUN server from failing init.
+                        val iceStun = cachedIceStunServer()
+                        if (iceStun != null) {
+                            stunServer.add(iceStun)
+                            stunIgnoreFailure = true
+                            SipLogger.log(
+                                TAG,
+                                "Endpoint STUN enabled for ICE opt-in account: $iceStun",
+                                false
+                            )
+                        }
                     }
                 }
 
@@ -503,6 +678,48 @@ object SipEngine {
 
     fun addAccount(account: SipAccountEntity, overridePassword: String? = null): Boolean {
         SipLogger.log(TAG, "addAccount: id=${account.id} user=${account.sipUsername} registrar=${SipRegistrar.registrarUri(account)}")
+        // v1.1.26: bounded SRV + address-family pre-resolution on
+        // the caller's thread (all callers are on IO — verified:
+        // loadAndRegisterDatabaseAccounts engineScope, ViewModel
+        // save/setDefault Dispatchers.IO, testRegistration IO). The
+        // PJSIP thread only reads the cache. Skipped on the main
+        // thread and when the cache is already warm; failure leaves
+        // the cache cold and registration proceeds exactly as before
+        // (direct registrar host:port).
+        try {
+            if (Looper.myLooper() != Looper.getMainLooper() &&
+                ::appContext.isInitialized
+            ) {
+                val host = SipRegistrar.resolveRegistrarHost(account)
+                if (host.isNotBlank() && !Nat64Policy.isIpAddressLiteral(host)) {
+                    val cm = appContext.getSystemService(
+                        Context.CONNECTIVITY_SERVICE
+                    ) as? ConnectivityManager
+                    val net = cm?.activeNetwork
+                    val handle = try { net?.networkHandle ?: 0L } catch (_: Throwable) { 0L }
+                    val retrying = (regRetryAttempt[account.id] ?: 0) > 0
+                    if (retrying) {
+                        SipDnsResolver.invalidateForRetry(host, account.transport)
+                    }
+                    val srvApplicable = account.dnsSrv &&
+                        SipRegistrar.proxyUri(account) == null
+                    if (srvApplicable &&
+                        SipDnsResolver.selectSrvTarget(
+                            host, account.transport, handle, 0
+                        ) == null
+                    ) {
+                        SipDnsResolver.resolveAndCacheSrv(
+                            host, account.transport, cm, net
+                        )
+                    }
+                    if (!SipDnsResolver.hasFamilyCache(host)) {
+                        SipDnsResolver.resolveAndCacheFamily(host)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            SipLogger.log(TAG, "addAccount DNS pre-resolve skipped: ${t.message}", false)
+        }
         val result = runOnPjsipThreadAndWait {
             addAccountOnPjsipThread(account, overridePassword)
         }
@@ -589,14 +806,155 @@ object SipEngine {
         }
 
         try {
+            // ---- Address family / SRV / NAT64 resolution (v1.1.26) ----
+            // Cache-only reads here (PJSIP thread never blocks on
+            // DNS); addAccount() pre-resolves SRV + family on IO.
+            val cleanDomainEarly = SipRegistrar.resolveRegistrarHost(acc)
+            val cm = try {
+                appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                    as? ConnectivityManager
+            } catch (_: Throwable) {
+                null
+            }
+            val activeNet = try { cm?.activeNetwork } catch (_: Throwable) { null }
+            val activeNetHandle = try {
+                activeNet?.networkHandle ?: 0L
+            } catch (_: Throwable) {
+                0L
+            }
+            if (activeNetHandle != 0L && lastNat64NetworkHandle != 0L &&
+                activeNetHandle != lastNat64NetworkHandle
+            ) {
+                // New network: yesterday's NAT64 verdicts are void.
+                accountForceNat64Ipv6.clear()
+                accountNat64UpgradeAttempted.clear()
+                accountUsingIpv6.clear()
+                accountNat64Prefix.clear()
+                SipDnsResolver.clearCaches()
+            }
+            if (activeNetHandle != 0L) lastNat64NetworkHandle = activeNetHandle
+            val activeLink = try {
+                if (cm != null && activeNet != null) {
+                    cm.getLinkProperties(activeNet)
+                } else {
+                    null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            val linkAddressHosts = activeLink?.linkAddresses
+                ?.mapNotNull { it.address?.hostAddress }
+                .orEmpty()
+            val advertisedNat64Prefix =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        activeLink?.nat64Prefix?.let { prefix ->
+                            val addr = prefix.address.hostAddress
+                            if (!addr.isNullOrBlank()) {
+                                "$addr/${prefix.prefixLength}"
+                            } else {
+                                null
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else {
+                    null
+                }
+            val isNat64OrClatNetwork = Nat64Policy.isNat64OrClatLink(
+                linkAddressHosts = linkAddressHosts,
+                hasNat64Prefix = advertisedNat64Prefix != null
+            ) || acc.id in accountForceNat64Ipv6
+            val effectiveNat64Prefix = advertisedNat64Prefix
+                ?: if (isNat64OrClatNetwork) "64:ff9b::/96" else null
+            if (effectiveNat64Prefix != null) {
+                accountNat64Prefix[acc.id] = effectiveNat64Prefix
+            }
+
+            // SRV routing only when the user left DNS SRV on, wrote
+            // the transport-default port (RFC 3263: an explicit port
+            // pins the target), and configured no outbound proxy.
+            val writtenPort = SipRegistrar.registrarPort(acc)
+            val defaultPort = if (acc.transport.uppercase() == "TLS") 5061 else 5060
+            val srvApplicable = acc.dnsSrv &&
+                SipRegistrar.proxyUri(acc) == null &&
+                (writtenPort == 5060 || writtenPort == defaultPort) &&
+                !Nat64Policy.isIpAddressLiteral(cleanDomainEarly)
+            val retryAttempt = regRetryAttempt[acc.id] ?: 0
+            val cachedSrv = if (srvApplicable) {
+                SipDnsResolver.selectSrvTarget(
+                    cleanDomainEarly, acc.transport, activeNetHandle, retryAttempt
+                ) ?: if (activeNetHandle != 0L) {
+                    SipDnsResolver.selectSrvTarget(
+                        cleanDomainEarly, acc.transport, 0L, retryAttempt
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            val effectiveTargetHost = cachedSrv?.target
+                ?: cleanDomainEarly.removePrefix("[").removeSuffix("]")
+            val isTargetIpv6Literal = Nat64Policy.isIpv6Literal(effectiveTargetHost)
+            val isTargetIpv6Only = SipDnsResolver.isHostIpv6Only(effectiveTargetHost)
+            val isTargetDualStack = SipDnsResolver.isHostDualStack(effectiveTargetHost)
+            val nat64FallbackIpv4 = if (
+                SipRegistrar.proxyUri(acc) == null &&
+                !isTargetIpv6Literal && !isTargetIpv6Only && !isTargetDualStack &&
+                effectiveNat64Prefix != null
+            ) {
+                SipDnsResolver.getCachedIpv4Address(effectiveTargetHost)
+            } else {
+                null
+            }
+            val nat64FallbackIp = if (nat64FallbackIpv4 != null &&
+                effectiveNat64Prefix != null
+            ) {
+                Nat64Policy.synthesizeNat64Ipv6(effectiveNat64Prefix, nat64FallbackIpv4)
+            } else {
+                null
+            }
+            val forceNat64Ipv6 = acc.id in accountForceNat64Ipv6 &&
+                nat64FallbackIp != null
+            val preferIpv6 = Nat64Policy.shouldPreferIpv6(
+                ipVersionSetting = acc.ipVersion,
+                isIpv6Literal = isTargetIpv6Literal,
+                isIpv6Only = isTargetIpv6Only,
+                isDualStack = isTargetDualStack,
+                retryAttempt = retryAttempt,
+                hasNat64Fallback = nat64FallbackIp != null,
+                forceNat64Ipv6 = forceNat64Ipv6
+            )
+
             // FIX (1.1.25, m-10): create + pin the transport BEFORE
             // deleting the old delegate. If the transport cannot be
             // created (e.g. TLS CA bundle unavailable), fail honestly
             // and keep the last-good delegate — the old code left the
             // account unpinned and PJSIP could register it over a
-            // different (plaintext) transport.
-            val tpId = transportManager.createTransport(ep, acc.transport, appContext) { msg, isErr ->
-                SipLogger.log(TAG, msg, isErr)
+            // different (plaintext) transport. v1.1.26: family-aware,
+            // with IPv4 fallback when IPv6 was merely preferred (not
+            // required by an IPv6-only/literal target).
+            var usingIpv6Transport = false
+            var tpId = transportManager.createTransport(
+                ep, acc.transport, appContext,
+                { msg, isErr -> SipLogger.log(TAG, msg, isErr) },
+                ipv6 = preferIpv6
+            )
+            if (tpId >= 0) {
+                usingIpv6Transport = preferIpv6
+            } else if (preferIpv6 && !isTargetIpv6Literal && !isTargetIpv6Only) {
+                SipLogger.log(
+                    TAG,
+                    "addAccount ${acc.id}: IPv6 transport unavailable, falling back to IPv4",
+                    true
+                )
+                tpId = transportManager.createTransport(
+                    ep, acc.transport, appContext,
+                    { msg, isErr -> SipLogger.log(TAG, msg, isErr) },
+                    ipv6 = false
+                )
             }
             if (tpId < 0) {
                 val msg = "Could not create ${acc.transport.uppercase()} transport — account not registered."
@@ -661,6 +1019,51 @@ object SipEngine {
                 regConfig.firstRetryIntervalSec = effective.firstRetryIntervalSec.toLong()
                 regConfig.delayBeforeRefreshSec = effective.delayBeforeRefreshSec.toLong()
 
+                // FIX (1.1.26, R-13): Outbound Caller ID is sent as
+                // P-Asserted-Identity + Remote-Party-ID headers when
+                // set (sanitised in AccountConfigPolicy). The identity
+                // user is never substituted, so registration/auth are
+                // untouched; providers that honour PAI/RPID present
+                // the CLI, others ignore the headers.
+                if (effective.callerId.isNotBlank()) {
+                    val pai = SipHeader().apply {
+                        hName = "P-Asserted-Identity"
+                        hValue = "<sip:${effective.callerId}@$idDomain>"
+                    }
+                    regConfig.headers.add(pai)
+                    val rpid = SipHeader().apply {
+                        hName = "Remote-Party-ID"
+                        hValue = "<sip:${effective.callerId}@$idDomain>;party=calling;privacy=off"
+                    }
+                    regConfig.headers.add(rpid)
+                }
+
+                // Media family + SRTP + RTP ports (v1.1.26, M-18).
+                // Defaults reproduce previous behaviour exactly:
+                // IPv4 transport -> ipv6Use DISABLED, SRTP Off ->
+                // DISABLED, RTP port range from the stored fields
+                // clamped to sane bounds.
+                mediaConfig.ipv6Use = if (
+                    Nat64Policy.shouldEnableMediaIpv6(usingIpv6Transport)
+                ) {
+                    pjsua_ipv6_use.PJSUA_IPV6_ENABLED
+                } else {
+                    pjsua_ipv6_use.PJSUA_IPV6_DISABLED
+                }
+                mediaConfig.srtpUse = when (effective.srtpMode) {
+                    "Optional" -> pjmedia_srtp_use.PJMEDIA_SRTP_OPTIONAL
+                    "Mandatory" -> pjmedia_srtp_use.PJMEDIA_SRTP_MANDATORY
+                    else -> pjmedia_srtp_use.PJMEDIA_SRTP_DISABLED
+                }
+                // SRTP over plain UDP signalling must be allowed or
+                // Optional/Mandatory could never negotiate outside
+                // TLS; 0 = secure signalling not required.
+                mediaConfig.srtpSecureSignaling = 0
+                val rtpStart = acc.rtpPortStart.coerceIn(1024, 65534)
+                val rtpEnd = acc.rtpPortEnd.coerceIn(rtpStart, 65535)
+                mediaConfig.transportConfig.port = rtpStart.toLong()
+                mediaConfig.transportConfig.portRange = (rtpEnd - rtpStart).toLong()
+
                 try {
                     // FIX (1.1.17, DialDuo parity): do NOT use STUN for SIP
                     // signalling. PJSIP's default resolves the account's
@@ -669,11 +1072,20 @@ object SipEngine {
                     // the 401 back. Rely on Via received/rport +
                     // contactRewrite instead, exactly as DialDuo does.
                     natConfig.sipStunUse = pjsua_stun_use.PJSUA_STUN_USE_DISABLED
-                    natConfig.sipOutboundUse = 0
+                    // v1.1.26: stored SIP Outbound (RFC 5626) flag
+                    // wired; default false = previous behaviour.
+                    natConfig.sipOutboundUse = if (acc.sipOutbound) 1 else 0
                     natConfig.udpKaIntervalSec = effective.udpKeepAliveIntervalSec
                     natConfig.contactRewriteUse = 1
                     natConfig.contactUseSrcPort = 1
-                    natConfig.viaRewriteUse = 1
+                    // v1.1.26 (NAT64 chain): on NAT64/CLAT links the
+                    // carrier middlebox rewrites Via/received to a
+                    // synthesized IPv6 literal; copying it into IPv4
+                    // requests poisons them, so via-rewrite is off
+                    // there only (DialDuo policy). Everywhere else
+                    // stays 1, exactly as before.
+                    natConfig.viaRewriteUse =
+                        Nat64Policy.viaRewriteUse(isNat64OrClatNetwork)
                     natConfig.sdpNatRewriteUse = 1
                     // FIX (1.1.23): wire the account's ICE/TURN fields,
                     // which were stored but never reached PJSIP.
@@ -686,10 +1098,10 @@ object SipEngine {
                     // relayed media, which in PJSIP requires ICE, so
                     // it implies ICE on. An invalid TURN value disables
                     // TURN honestly (logged) instead of breaking calls.
-                    // No credential UI exists, so TURN username/
-                    // password stay unset — an authenticated TURN
-                    // server will refuse allocation, visibly in logs,
-                    // never silently pretend to relay.
+                    // FIX (1.1.26, M-18): TURN username/password are
+                    // real account fields now (password Keystore-
+                    // encrypted at rest) and reach PJSIP; an
+                    // authenticated TURN server can finally allocate.
                     val turnRaw = acc.turnServer.trim()
                     val turn = if (turnRaw.isBlank()) null else TurnServerPolicy.parse(turnRaw)
                     if (turnRaw.isNotBlank() && turn == null) {
@@ -714,6 +1126,21 @@ object SipEngine {
                             "tls" -> pj_turn_tp_type.PJ_TURN_TP_TLS
                             else -> pj_turn_tp_type.PJ_TURN_TP_UDP
                         }
+                        if (acc.turnUsername.isNotBlank()) {
+                            natConfig.turnUserName = acc.turnUsername.trim()
+                            val turnPassword = if (
+                                acc.turnPasswordEncrypted.isNotBlank()
+                            ) {
+                                KeystoreHelper.decryptResult(
+                                    acc.turnPasswordEncrypted
+                                ).getOrDefault("")
+                            } else {
+                                ""
+                            }
+                            natConfig.turnPassword = turnPassword
+                            // 0 = plain password (pjsua2 cred data type).
+                            natConfig.turnPasswordType = 0
+                        }
                     } else {
                         natConfig.turnEnabled = false
                     }
@@ -723,8 +1150,48 @@ object SipEngine {
                 val cred = AuthCredInfo("digest", "*", authUser, 0, password)
                 sipConfig.authCreds.add(cred)
 
-                if (proxyUri != null) {
-                    sipConfig.proxies.add(proxyUri)
+                // Routing precedence (v1.1.26): the user's own
+                // outbound proxy always wins. Otherwise, on an IPv6
+                // transport with a NAT64-synthesized registrar
+                // address, route via that literal (the registrar URI
+                // keeps the domain for identity/auth). Otherwise a
+                // DNS SRV target routes via loose-route proxy URI.
+                // None of these = direct registrar host:port, exactly
+                // as before.
+                val transportSuffix = when (acc.transport.uppercase()) {
+                    "TCP" -> ";transport=tcp"
+                    "TLS" -> ";transport=tls"
+                    else -> ""
+                }
+                when {
+                    proxyUri != null -> sipConfig.proxies.add(proxyUri)
+                    usingIpv6Transport && nat64FallbackIp != null -> {
+                        val targetPort = cachedSrv?.port ?: defaultPort
+                        val scheme =
+                            if (acc.transport.uppercase() == "TLS") "sips" else "sip"
+                        val nat64ProxyUri =
+                            "$scheme:[$nat64FallbackIp]:$targetPort$transportSuffix;lr"
+                        sipConfig.proxies.add(nat64ProxyUri)
+                        SipLogger.log(
+                            TAG,
+                            "addAccount ${acc.id}: routing via NAT64 IPv6 " +
+                                "proxy $nat64ProxyUri (prefix=$effectiveNat64Prefix)",
+                            false
+                        )
+                    }
+                    cachedSrv != null -> {
+                        val srvHost = Nat64Policy.formatHostForUri(cachedSrv.target)
+                        val scheme =
+                            if (acc.transport.uppercase() == "TLS") "sips" else "sip"
+                        val srvProxyUri =
+                            "$scheme:$srvHost:${cachedSrv.port}$transportSuffix;lr"
+                        sipConfig.proxies.add(srvProxyUri)
+                        SipLogger.log(
+                            TAG,
+                            "addAccount ${acc.id}: routing via DNS SRV target $srvProxyUri",
+                            false
+                        )
+                    }
                 }
 
                 // Pin the account to its transport (created and
@@ -754,6 +1221,14 @@ object SipEngine {
             delegate.create(acfg)
             accountMap[acc.id] = delegate
             accountConfigs[acc.id] = acc
+            accountUsingIpv6[acc.id] = usingIpv6Transport
+            // Cache the ICE STUN opt-in for the next engine start
+            // (endpoint-global list; see doInitLocked). Clearing the
+            // opt-in clears the cache so the stall is never paid by
+            // an account that no longer asks for ICE.
+            cacheIceStunServer(
+                if (effective.iceEnabled) effective.stunServer else null
+            )
 
             SipLogger.log(TAG, "Account ${acc.id} added and registering to ${acfg.regConfig.registrarUri}" +
                 if (proxyUri != null) " via outbound proxy $proxyUri" else "")
@@ -777,6 +1252,12 @@ object SipEngine {
                 accountMap.remove(accountId)
                 accountConfigs.remove(accountId)
             }
+            // v1.1.26: NAT64/SRV per-account state dies with the account.
+            accountUsingIpv6.remove(accountId)
+            accountNat64Prefix.remove(accountId)
+            accountForceNat64Ipv6.remove(accountId)
+            accountNat64UpgradeAttempted.remove(accountId)
+            regRetryAttempt.remove(accountId)
         }
     }
 
@@ -1341,6 +1822,30 @@ object SipEngine {
                     opt.audioCount = 1
                     opt.videoCount = 0
                 }
+                // FIX (1.1.26, R-13): Outbound Caller ID on the
+                // INVITE as P-Asserted-Identity + Remote-Party-ID
+                // (same headers as REGISTER). Sanitised in
+                // AccountConfigPolicy; empty = no headers, exactly
+                // as before. Identity user is never substituted.
+                val cli = AccountConfigPolicy.sanitizeCallerId(chosenAcc.callerId)
+                if (cli.isNotBlank()) {
+                    val cliDomain = SipRegistrar.cleanHost(chosenAcc.sipDomain)
+                        .ifBlank { SipRegistrar.resolveRegistrarHost(chosenAcc) }
+                    try {
+                        val pai = SipHeader().apply {
+                            hName = "P-Asserted-Identity"
+                            hValue = "<sip:$cli@$cliDomain>"
+                        }
+                        prm.txOption.headers.add(pai)
+                        val rpid = SipHeader().apply {
+                            hName = "Remote-Party-ID"
+                            hValue = "<sip:$cli@$cliDomain>;party=calling;privacy=off"
+                        }
+                        prm.txOption.headers.add(rpid)
+                    } catch (t: Throwable) {
+                        SipLogger.log(TAG, "CLI header attach failed: ${t.message}", true)
+                    }
+                }
                 SipLogger.log(TAG, "[JNI-DIAGNOSTIC][5/5] Invoking native call.makeCall('$destinationUri', audioCount=1, videoCount=0)...")
                 call.makeCall(destinationUri, prm)
 
@@ -1588,6 +2093,8 @@ object SipEngine {
         // above, and onCallDisconnectedInternal records from it.
         _activeCall.value = null
         _incomingCall.value = null
+        // v1.1.26: a NAT64 upgrade deferred during this call may run now.
+        schedulePendingNat64Upgrades()
     }
 
     /**
@@ -1634,117 +2141,8 @@ object SipEngine {
         return newHold
     }
 
-    /** Returns the ACHIEVED Bluetooth state (M-19), not the request. */
-    fun toggleBluetooth(): Boolean {
-        val current = _activeCall.value?.isBluetoothOn ?: false
-        val newBt = !current
-        val ok = if (newBt) {
-            audioRouter?.routeAudioToBluetooth() ?: false
-        } else {
-            audioRouter?.routeAudioToEarpiece() ?: false
-        }
-        return if (ok) newBt else current
-    }
-
     fun sendDtmf(digit: Char) {
         SipAudioController.dialDtmf(digit.toString())
-    }
-
-    /**
-     * Blind transfer (FIX 1.1.25, M-17). The target is built through
-     * the same dial policy as outgoing calls (bare number gets the
-     * account domain; sip:/sips:/user@host pass through correctly —
-     * the old builder made `sip:sips:...` and domain-less targets).
-     * Returns true when the REFER was SENT; the real outcome arrives
-     * in [onTransferStatus] — sending is never reported as completed.
-     *
-     * Attended transfer needs a second established call leg for
-     * xferReplaces; Ringiva's single-call UI (and the R-04 busy
-     * guard) means that leg cannot exist, so an attended request
-     * fails honestly instead of silently doing a blind transfer.
-     * The dialog's Attended switch is UI-owned and must be removed
-     * or disabled there (reported to the parent).
-     */
-    fun transferCall(targetUri: String, isAttended: Boolean = false): Boolean {
-        val session = _activeCall.value ?: run {
-            lastCallError = "No active call to transfer."
-            SipLogger.log(TAG, "transferCall failed: no active call", true)
-            return false
-        }
-        val callIdInt = session.callId.toIntOrNull() ?: run {
-            lastCallError = "No active call to transfer."
-            return false
-        }
-        if (isAttended) {
-            lastCallError =
-                "Attended transfer is not available. Use blind transfer."
-            SipLogger.log(TAG, "transferCall: attended requested but no second call leg exists", true)
-            return false
-        }
-        val dest = targetUri.trim()
-        if (dest.isBlank()) {
-            lastCallError = "Enter a transfer target."
-            return false
-        }
-        val account = accountConfigs.values.firstOrNull {
-            it.accountName == session.accountName
-        } ?: accountConfigs.values.firstOrNull { it.isDefault }
-            ?: accountConfigs.values.firstOrNull()
-        val dialHost = account?.let {
-            SipRegistrar.cleanHost(it.sipDomain)
-                .ifBlank { SipRegistrar.resolveRegistrarHost(it) }
-        } ?: ""
-        val target = SipDialPolicy.formatDialUri(dest, dialHost)
-        if (!SipDialPolicy.hasDialableUserPart(target)) {
-            lastCallError = "Enter a valid transfer target."
-            SipLogger.log(TAG, "transferCall failed: undialable target '$target'", true)
-            return false
-        }
-        return runOnPjsipThreadAndWait {
-            registerCurrentThreadEx()
-            val call = callMap[callIdInt] ?: run {
-                lastCallError = "No active call to transfer."
-                SipLogger.log(TAG, "transferCall failed: call $callIdInt is not in callMap", true)
-                return@runOnPjsipThreadAndWait false
-            }
-            try {
-                val prm = CallOpParam(true)
-                call.xfer(target, prm)
-                updateActiveCallSession { it.copy(state = CallState.TRANSFERRING) }
-                SipLogger.log(TAG, "Transfer REFER sent to $target (outcome via onCallTransferStatus)")
-                true
-            } catch (e: Throwable) {
-                lastCallError = "Call transfer failed: ${e.message ?: "Unknown error"}"
-                SipLogger.log(TAG, "transferCall error: ${e.message}", true)
-                false
-            }
-        } ?: false
-    }
-
-    /**
-     * Real transfer outcome from REFER NOTIFYs (M-17), forwarded by
-     * SipCallDelegate.onCallTransferStatus. 2xx = transferred (the
-     * call disconnects next); failure returns the session to
-     * CONNECTED with an honest error instead of a fake success.
-     */
-    internal fun onTransferStatus(callId: Int, code: Int, reason: String, finalNotify: Boolean) {
-        val session = _activeCall.value ?: return
-        if (session.callId.toIntOrNull() != callId) return
-        when {
-            code in 200..299 -> {
-                SipLogger.log(TAG, "Transfer succeeded for callId=$callId ($code $reason)", false)
-                lastCallError = null
-            }
-            code >= 300 -> {
-                SipLogger.log(TAG, "Transfer failed for callId=$callId ($code $reason)", true)
-                lastCallError = "Call transfer failed ($code${if (reason.isNotBlank()) " $reason" else ""})."
-                updateActiveCallSession { it.copy(state = CallState.CONNECTED) }
-            }
-            else -> {
-                // 1xx: still trying; stay TRANSFERRING.
-                SipLogger.log(TAG, "Transfer in progress for callId=$callId ($code $reason)", false)
-            }
-        }
     }
 
     fun sendDtmf(digit: String) {

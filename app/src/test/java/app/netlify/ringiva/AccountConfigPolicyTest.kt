@@ -56,10 +56,33 @@ class AccountConfigPolicyTest {
             "provider.example", "1.1.25"
         )
         assertEquals("\"Samim Mandal\" <sip:9775663225@provider.example>", eff.idUri)
-        assertFalse(eff.callerIdSent)
-        assertTrue(eff.stunDiagnosticsOnly)
+        // v1.1.26: CLI travels as PAI/RPID headers, never in idUri.
+        assertEquals("180012009011", eff.callerId)
         val bare = AccountConfigPolicy.effective(account(), "provider.example", "1.1.25")
         assertEquals("sip:9775663225@provider.example", bare.idUri)
+        assertEquals("", bare.callerId)
+    }
+
+    @Test
+    fun callerIdSanitised() {
+        assertEquals("+919775663225", AccountConfigPolicy.sanitizeCallerId(" +91 97756-63225 "))
+        assertEquals("180012009011", AccountConfigPolicy.sanitizeCallerId("180012009011"))
+        // Header-injection attempts are stripped to digits/+ only.
+        assertEquals("123", AccountConfigPolicy.sanitizeCallerId("123\r\nInjected: x"))
+        assertEquals("", AccountConfigPolicy.sanitizeCallerId("abc"))
+        assertEquals("", AccountConfigPolicy.sanitizeCallerId(""))
+    }
+
+    @Test
+    fun srtpAndIpVersionNormalised() {
+        assertEquals("Off", AccountConfigPolicy.normalizeSrtpMode("off"))
+        assertEquals("Optional", AccountConfigPolicy.normalizeSrtpMode("OPTIONAL"))
+        assertEquals("Mandatory", AccountConfigPolicy.normalizeSrtpMode("Mandatory"))
+        assertEquals("Off", AccountConfigPolicy.normalizeSrtpMode("garbage"))
+        assertEquals("IPv4", AccountConfigPolicy.normalizeIpVersion("ipv4"))
+        assertEquals("IPv6", AccountConfigPolicy.normalizeIpVersion("IPv6"))
+        assertEquals("Dual", AccountConfigPolicy.normalizeIpVersion("dual-stack"))
+        assertEquals("IPv4", AccountConfigPolicy.normalizeIpVersion(""))
     }
 
     @Test
@@ -101,7 +124,10 @@ class AccountConfigPolicyTest {
     private fun fields(
         accountName: String = "Alliance",
         sipPortText: String = "5060",
-        regIntervalText: String = "3600"
+        regIntervalText: String = "3600",
+        iceEnabled: Boolean = false,
+        turnServer: String = "",
+        ipVersion: String = "IPv4"
     ) = AccountFormPolicy.FormFields(
         accountName = accountName,
         sipUsername = "9775663225",
@@ -122,7 +148,13 @@ class AccountConfigPolicyTest {
         rport = true,
         keepAlive = true,
         dnsSrv = true,
-        userAgent = "Ringiva/1.1.25 (Android)"
+        userAgent = "Ringiva/1.1.25 (Android)",
+        iceEnabled = iceEnabled,
+        turnServer = turnServer,
+        turnUsername = "turnuser",
+        turnPasswordEncrypted = "turncipher",
+        srtpMode = "Optional",
+        ipVersion = ipVersion
     )
 
     @Test
@@ -140,12 +172,21 @@ class AccountConfigPolicyTest {
             status = "Registered",
             lastResponseCode = 200
         )
-        val result = AccountFormPolicy.build(existing, fields())
+        // v1.1.26: ICE/TURN/SRTP/IP-version are visible form fields
+        // now, so the form values win (the screen seeds them from
+        // the existing account). Truly hidden fields still preserve.
+        val result = AccountFormPolicy.build(
+            existing,
+            fields(iceEnabled = true, turnServer = "turn.example:3478", ipVersion = "Dual")
+        )
         val built = (result as AccountFormPolicy.Result.Success).account
         assertEquals("proxy.example", built.sipProxy)
         assertEquals(45, built.regRetry)
         assertTrue(built.iceEnabled)
         assertEquals("turn.example:3478", built.turnServer)
+        assertEquals("turnuser", built.turnUsername)
+        assertEquals("turncipher", built.turnPasswordEncrypted)
+        assertEquals("Optional", built.srtpMode)
         assertEquals("Dual", built.ipVersion)
         assertEquals(5062, built.localSipPort)
         assertEquals(5000, built.rtpPortStart)
@@ -153,8 +194,10 @@ class AccountConfigPolicyTest {
         assertEquals(1L, built.id)
         // Same construction for Test and Save: building twice with
         // the same fields yields the identical entity.
-        val again = (AccountFormPolicy.build(existing, fields())
-            as AccountFormPolicy.Result.Success).account
+        val again = (AccountFormPolicy.build(
+            existing,
+            fields(iceEnabled = true, turnServer = "turn.example:3478", ipVersion = "Dual")
+        ) as AccountFormPolicy.Result.Success).account
         assertEquals(built, again)
     }
 

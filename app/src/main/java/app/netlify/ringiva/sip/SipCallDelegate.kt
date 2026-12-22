@@ -466,28 +466,6 @@ class SipCallDelegate(
     }
 
     /**
-     * FIX (1.1.25, M-17): real transfer outcome. The old code had no
-     * onCallTransferStatus at all, so sending the REFER was reported
-     * as a completed transfer even when the far end rejected it.
-     * NOTIFY status codes: 1xx = still trying, 2xx = transferred,
-     * 3xx-6xx = failed (the call stays with us).
-     */
-    override fun onCallTransferStatus(prm: OnCallTransferStatusParam) {
-        SipEngine.registerCurrentThreadEx()
-        val code = try { prm.statusCode?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
-        val reason = try { prm.reason ?: "" } catch (_: Throwable) { "" }
-        val finalNotify = try { prm.finalNotify } catch (_: Throwable) { false }
-        log(
-            "onCallTransferStatus: callId=$effectiveCallId code=$code " +
-                "reason=$reason final=$finalNotify",
-            code >= 300
-        )
-        SipEngine.onTransferStatus(effectiveCallId, code, reason, finalNotify)
-        // Keep receiving NOTIFYs until the final one.
-        try { prm.cont = !finalNotify } catch (_: Throwable) {}
-    }
-
-    /**
      * Log-only SDP diagnostics (FIX 1.1.23, DialDuo 11d33c1 hidden
      * bit): the c=/m= address lines of the local and remote SDP, so a
      * future one-way-audio / NAT diagnosis has real data instead of

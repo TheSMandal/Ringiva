@@ -2,12 +2,8 @@ package app.netlify.ringiva.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
-import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.Uri
-import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -91,7 +87,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
     // Preferences Flows
     val dialPadConfig = preferences.dialPadConfig
-    val callerIdConfig = preferences.callerIdConfig
     val callScreenConfig = preferences.callScreenConfig
     val dndConfig = preferences.dndConfig
     // FIX (1.1.19): per-notification ON/OFF switches.
@@ -99,7 +94,7 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     val themeConfig = preferences.themeConfig
     val selectedCountry = preferences.selectedCountry
 
-    val callerIdResolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(application)
+    private val callerIdResolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(application)
 
     // Codecs — the list is the codecs the PJSIP engine actually reports
     // (SipEngine.getEngineCodecs), not the static catalogue. The static list
@@ -188,9 +183,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isSyncingContacts = MutableStateFlow(false)
     val isSyncingContacts: StateFlow<Boolean> = _isSyncingContacts.asStateFlow()
-
-    // Keep track of recorded call IDs to prevent duplicate CallRecord insertions
-    private val recordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     // Bug 2: guards against double-tap. With the engine call now async
     // (below), two rapid taps would otherwise fire two INVITEs — DialDuo
@@ -427,23 +419,9 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleMute() = sipEngine.toggleMute()
-    fun toggleSpeaker() = sipEngine.toggleSpeaker()
-    fun toggleBluetooth() = sipEngine.toggleBluetooth()
     fun toggleHold() = sipEngine.toggleHold()
     fun sendDtmf(digit: Char) = sipEngine.sendDtmf(digit)
-    // transferCall blocks on the PJSIP worker thread
-    // (runOnPjsipThreadAndWait, up to 10 s) — calling it on the main
-    // thread froze the UI, the same pattern as the makeCall tab-freeze
-    // fixed in v1.1.2. Route it through Dispatchers.IO like makeCall;
-    // the transfer result is already surfaced via lastCallError.
-    fun transferCall(targetUri: String, isAttended: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
-            sipEngine.transferCall(targetUri, isAttended)
-        }
-    }
-
     val currentAudioRoute: StateFlow<app.netlify.ringiva.audio.AudioDeviceRoute> = audioRoute.currentRoute
-    val availableAudioRoutes: StateFlow<List<app.netlify.ringiva.audio.AudioDeviceRoute>> = audioRoute.availableRoutes
     val isBluetoothConnected: StateFlow<Boolean> = audioRoute.isBluetoothConnected
 
     /** Routes the Speaker button offers — tap cycle and long-press
@@ -803,19 +781,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         FAILED
     }
 
-    fun saveContact(
-        contact: ContactEntity,
-        saveToDevice: Boolean = false,
-        onComplete: (Boolean) -> Unit = {}
-    ) {
-        saveContactDetailed(contact, saveToDevice) { result ->
-            onComplete(
-                result == SaveContactResult.SAVED_TO_DEVICE_AND_APP ||
-                    result == SaveContactResult.SAVED_TO_APP_ONLY
-            )
-        }
-    }
-
     fun saveContactDetailed(
         contact: ContactEntity,
         saveToDevice: Boolean = false,
@@ -952,11 +917,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         preferences.updateCallScreenConfig(config)
     }
 
-    fun applyCallScreenPreset(presetName: String) {
-        val preset = app.netlify.ringiva.data.preferences.CallScreenConfig.getPresetConfig(presetName)
-        preferences.updateCallScreenConfig(preset)
-    }
-
     // Blocked numbers
 
     /**
@@ -1045,16 +1005,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun clearCallHistory() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                db.callRecordDao().clearHistory()
-            } catch (t: Throwable) {
-                SipLogger.log("RingivaViewModel", "clearCallHistory failed: ${t.message}", true)
-            }
-        }
-    }
-
     // Recordings
     fun deleteRecording(rec: CallRecordingEntity) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1064,16 +1014,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 db.callRecordingDao().deleteRecording(rec)
             } catch (t: Throwable) {
                 SipLogger.log("RingivaViewModel", "deleteRecording failed: ${t.message}", true)
-            }
-        }
-    }
-
-    fun renameRecording(rec: CallRecordingEntity, newName: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                db.callRecordingDao().renameRecording(rec.id, newName)
-            } catch (t: Throwable) {
-                SipLogger.log("RingivaViewModel", "renameRecording failed: ${t.message}", true)
             }
         }
     }
@@ -1122,13 +1062,6 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
     suspend fun runDnsTest(domain: String): DnsResult {
         return DnsResolver.resolve(domain)
-    }
-
-    fun checkBatteryOptimization(): Boolean {
-        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            pm?.isIgnoringBatteryOptimizations(getApplication<Application>().packageName) ?: true
-        } else true
     }
 
     fun getNetworkInfo(): Pair<String, String> {

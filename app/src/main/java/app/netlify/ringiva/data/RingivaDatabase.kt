@@ -14,7 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Room database, version 2 (v1.1.25, audit R-09).
+ * Room database, version 3 (v1.1.26; v2 in v1.1.25, audit R-09).
  *
  * The old configuration — version 1, exportSchema = false,
  * fallbackToDestructiveMigration(), no migrations — meant the next
@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
         BlockedNumberEntity::class,
         DeletedDeviceContactEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class RingivaDatabase : RoomDatabase() {
@@ -150,6 +150,29 @@ abstract class RingivaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 -> v3 (v1.1.26, audit M-18): TURN credentials + SRTP
+         * mode columns on sip_accounts. Additive only with defaults
+         * matching previous behaviour (no TURN auth, SRTP off), so
+         * every existing account registers exactly as before.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE sip_accounts ADD COLUMN turnUsername " +
+                        "TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE sip_accounts ADD COLUMN turnPasswordEncrypted " +
+                        "TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE sip_accounts ADD COLUMN srtpMode " +
+                        "TEXT NOT NULL DEFAULT 'Off'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): RingivaDatabase {
             return INSTANCE ?: synchronized(this) {
                 // Audit B5: no seed/demo data is inserted on first launch.
@@ -162,7 +185,7 @@ abstract class RingivaDatabase : RoomDatabase() {
                     RingivaDatabase::class.java,
                     "ringiva_database.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     // Downgrade-only destructive fallback: an older
                     // build cannot read a newer schema and no
                     // downgrade migration exists. Upgrades NEVER

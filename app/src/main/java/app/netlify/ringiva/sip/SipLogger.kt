@@ -83,8 +83,4 @@ object SipLogger {
     }
 
     fun getLogs(): List<String> = logBuffer.toList()
-
-    fun clear() {
-        logBuffer.clear()
-    }
 }

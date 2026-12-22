@@ -33,6 +33,13 @@ data class SipAccountEntity(
     val stunServer: String = "stun.l.google.com:19302",
     val iceEnabled: Boolean = false,
     val turnServer: String = "",
+    // v1.1.26 (M-18): TURN credentials + SRTP mode. Password is
+    // Keystore-encrypted exactly like the SIP password; empty =
+    // unauthenticated TURN (previous behaviour). srtpMode:
+    // "Off" (default, previous behaviour), "Optional", "Mandatory".
+    val turnUsername: String = "",
+    val turnPasswordEncrypted: String = "",
+    val srtpMode: String = "Off",
     val natTraversal: String = "STUN",
     val dnsSrv: Boolean = true,
     val ipVersion: String = "IPv4", // IPv4, IPv6, Dual

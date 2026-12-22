@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.25-22c55e.svg" alt="Version 1.1.25" />
+  <img src="https://img.shields.io/badge/version-1.1.26-22c55e.svg" alt="Version 1.1.26" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,9 +29,9 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.26](#whats-new-in-1126)
 - [What's new in 1.1.25](#whats-new-in-1125)
 - [What's new in 1.1.24](#whats-new-in-1124)
-- [What's new in 1.1.23](#whats-new-in-1123)
 - [Features](#features)
 - [Installation](#installation)
 - [Setup guide](#setup-guide)
@@ -54,6 +54,41 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.26
+
+The remainders round: everything the audit left partial or limited
+is now finished, plus IPv6/NAT64 networking. The design is unchanged;
+new account options sit in the existing Advanced form.
+
+- **Settings survive restarts again.** A defect in 1.1.25 made every
+  saved preference silently fall back to its default on app restart
+  (theme, DND, echo cancellation, codec choices and more). Fixed —
+  what you set is what stays set.
+- **IPv6, NAT64 and DNS SRV.** Accounts can now register over IPv6
+  (IP Version: IPv4 / IPv6 / Dual in Advanced; IPv4 stays the
+  default), carrier NAT64/464XLAT networks are detected and handled
+  natively, and DNS SRV records are honoured for domains that
+  publish them. Existing IPv4 accounts register exactly as before.
+- **Real ICE / TURN / SRTP options.** Advanced now has an ICE switch,
+  TURN server with username and password, and SRTP media encryption
+  (Off / Optional / Mandatory, default Off) — all wired to the
+  engine, none of them pretend controls.
+- **Outbound Caller ID sent.** The Caller ID field is now sent as
+  P-Asserted-Identity / Remote-Party-ID on registration and calls
+  for providers that honour it.
+- **Bengali T9 search.** Bengali-script contact names now match T9
+  digit keys on the dialler, alongside the existing Latin search.
+- **Navigation survives process death.** If Android kills the app in
+  the background, you return to the exact screen stack you left.
+- **Cleaner, smaller code.** Dead screens, dead settings, dead
+  view-model methods and unused resources were removed with
+  zero-caller proof; release shrinking rules were narrowed to what
+  is provably needed. The unreachable call-transfer machinery was
+  removed rather than left as a pretend feature.
+
+Installs over v1.1.25 without uninstall; accounts, contacts,
+favourites, blocked numbers, history and recordings carry over.
 
 ## What's new in 1.1.25
 
@@ -109,31 +144,6 @@ favourites, blocked numbers, history and recordings carry over.
   across earpiece/speaker switches and hold/un-hold. Call volume and
   microphone/listening gains now run in their intended directions.
   No UI changes. Installs over v1.1.23 without uninstall.
-
-## What's new in 1.1.23
-
-- **Clearer outgoing voice.** The software echo canceller is now off
-  by default, so it no longer double-processes your voice on top of
-  the phone's own call-audio processing — the cause of garbled,
-  cut-up speech heard by the other party. The AEC switch remains in
-  Settings → Call Quality if you ever need it back on.
-- **Call-audio engine hardening.** The sound device is no longer
-  restarted on every call; it reopens only when a device is actually
-  missing, and the audio bridge is rebuilt at call confirmation,
-  un-hold, route change and network change. Codec priorities are now
-  explicit for every compiled codec (G.722 → PCMA → PCMU → iLBC →
-  GSM, telephone-event for DTMF), microphone gain and jitter-buffer
-  values match the upstream engine, and your chosen earpiece /
-  speaker / Bluetooth route is honoured instead of being overridden.
-- **Phone-like volume keys.** The volume rocker now follows call
-  state (ring stream while ringing, voice-call stream in a call),
-  and pressing a volume key while an incoming call rings silences
-  the ringtone without rejecting the call.
-- **Registration honesty.** Authentication failures are shown
-  accurately and are no longer retried automatically on every
-  foreground; account host/proxy values are sanitised before use,
-  and a busy engine reports an honest status instead of a stale one.
-  No UI changes. Installs over v1.1.22 without uninstall.
 
 ## Features
 
@@ -228,16 +238,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.25`).
+2. Open the latest release (for example `v1.1.26`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.25-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.25-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.25-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.25-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.25-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.26-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.26-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.26-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.26-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.26-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -362,7 +372,7 @@ and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.25 (`versionCode` 27)
+- **Version:** 1.1.26 (`versionCode` 28)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

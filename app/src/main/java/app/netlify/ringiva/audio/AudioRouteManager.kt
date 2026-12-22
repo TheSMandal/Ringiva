@@ -4,10 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -37,21 +33,15 @@ fun nextSpeakerRoute(current: AudioDeviceRoute, bluetoothConnected: Boolean): Au
     return if (index >= 0 && index < routes.size - 1) routes[index + 1] else routes[0]
 }
 
-class AudioRouteManager(private val context: Context) : SensorEventListener {
+class AudioRouteManager(private val context: Context) {
 
     private val TAG = "AudioRouteManager"
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val proximitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)
-
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var proximityWakeLock: PowerManager.WakeLock? = null
 
     private val _currentRoute = MutableStateFlow(AudioDeviceRoute.EARPIECE)
     val currentRoute: StateFlow<AudioDeviceRoute> = _currentRoute.asStateFlow()
-
-    private val _availableRoutes = MutableStateFlow<List<AudioDeviceRoute>>(listOf(AudioDeviceRoute.EARPIECE, AudioDeviceRoute.SPEAKERPHONE))
-    val availableRoutes: StateFlow<List<AudioDeviceRoute>> = _availableRoutes.asStateFlow()
 
     /** Routes the Speaker button offers — its tap cycle AND its
      *  long-press chooser. Same list as speakerRouteList(), kept as a
@@ -63,9 +53,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
 
     private val _isBluetoothConnected = MutableStateFlow(false)
     val isBluetoothConnected: StateFlow<Boolean> = _isBluetoothConnected.asStateFlow()
-
-    private val _isNearFace = MutableStateFlow(false)
-    val isNearFace: StateFlow<Boolean> = _isNearFace.asStateFlow()
 
     private val audioDeviceReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,7 +105,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
     }
 
     fun updateAvailableRoutes() {
-        val routes = mutableListOf(AudioDeviceRoute.EARPIECE, AudioDeviceRoute.SPEAKERPHONE)
         var btConnected = false
 
         try {
@@ -132,16 +118,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                         AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                         AudioDeviceInfo.TYPE_BLE_HEADSET -> {
                             btConnected = true
-                            if (!routes.contains(AudioDeviceRoute.BLUETOOTH)) {
-                                routes.add(AudioDeviceRoute.BLUETOOTH)
-                            }
-                        }
-                        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                        AudioDeviceInfo.TYPE_USB_HEADSET -> {
-                            if (!routes.contains(AudioDeviceRoute.WIRED_HEADSET)) {
-                                routes.add(AudioDeviceRoute.WIRED_HEADSET)
-                            }
                         }
                     }
                 }
@@ -150,13 +126,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
                 for (d in outputs) {
                     if (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                         btConnected = true
-                        if (!routes.contains(AudioDeviceRoute.BLUETOOTH)) {
-                            routes.add(AudioDeviceRoute.BLUETOOTH)
-                        }
-                    } else if (d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || d.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES) {
-                        if (!routes.contains(AudioDeviceRoute.WIRED_HEADSET)) {
-                            routes.add(AudioDeviceRoute.WIRED_HEADSET)
-                        }
                     }
                 }
             }
@@ -165,7 +134,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         }
 
         _isBluetoothConnected.value = btConnected
-        _availableRoutes.value = routes
         _speakerRoutes.value = speakerRouteList(btConnected)
 
         // If active route was Bluetooth but disconnected, revert to earpiece
@@ -186,18 +154,13 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         val shouldHold = AudioRoutingPolicy.proximityShouldHold(route, callActive)
         try {
             if (shouldHold) {
-                if (proximitySensor != null) {
-                    sensorManager?.registerListener(this, proximitySensor, SensorManager.SENSOR_DELAY_NORMAL)
-                }
                 if (proximityWakeLock?.isHeld == false) {
                     proximityWakeLock?.acquire()
                 }
             } else {
-                sensorManager?.unregisterListener(this)
                 if (proximityWakeLock?.isHeld == true) {
                     proximityWakeLock?.release()
                 }
-                _isNearFace.value = false
             }
         } catch (e: Exception) {
             Log.w(TAG, "updateProximityLock failed: ${e.message}")
@@ -243,7 +206,6 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
             // Next call starts from the default route again (FIX 1.1.23).
             app.netlify.ringiva.sip.SipEngine.setPreferredAudioRoute(null)
             _currentRoute.value = AudioDeviceRoute.EARPIECE
-            _isNearFace.value = false
             // FIX (1.1.23, DialDuo 9a6e550): the AudioManager reset is
             // delayed 500 ms and skipped if a new call started inside
             // the window — an immediate reset tore down a successor
@@ -415,14 +377,4 @@ class AudioRouteManager(private val context: Context) : SensorEventListener {
         return setRoute(nextRoute)
     }
 
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type == Sensor.TYPE_PROXIMITY) {
-            val distance = event.values[0]
-            val maxRange = proximitySensor?.maximumRange ?: 5.0f
-            val isNear = distance < maxRange && distance < 4.0f
-            _isNearFace.value = isNear
-        }
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 }

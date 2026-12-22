@@ -7,7 +7,6 @@ enum class CallState {
     INCOMING,
     CONNECTED,
     ON_HOLD,
-    TRANSFERRING,
     DISCONNECTED
 }
 

@@ -7,10 +7,6 @@ sealed class NavScreen(val route: String) {
     object Favorites : NavScreen("favorites")
     object Settings : NavScreen("settings")
 
-    // Backward-compatible references for Keypad & Recents (merged into Dial tab)
-    object Keypad : NavScreen("dial")
-    object Recents : NavScreen("dial")
-
     // Sub-screens
     object SipAccounts : NavScreen("sip_accounts")
     object AddEditAccount : NavScreen("add_edit_account")
@@ -19,8 +15,6 @@ sealed class NavScreen(val route: String) {
     object SipDiagnostics : NavScreen("sip_diagnostics")
     object NetworkDiagnostics : NavScreen("network_diagnostics")
     object ReliableIncomingCenter : NavScreen("reliable_incoming_center")
-    object PermissionsCenter : NavScreen("permissions_center")
-    object BatteryBackgroundCenter : NavScreen("battery_background_center")
     object CallRecordings : NavScreen("call_recordings")
     object BlockedNumbers : NavScreen("blocked_numbers")
     object DndSettings : NavScreen("dnd_settings")
@@ -30,4 +24,48 @@ sealed class NavScreen(val route: String) {
     object CodecsSettings : NavScreen("codecs_settings")
     object CountryDialingSettings : NavScreen("country_dialing_settings")
     object About : NavScreen("about")
+
+    companion object {
+        /**
+         * Every screen that can sit on the back stack, by route.
+         */
+        private val BY_ROUTE: Map<String, NavScreen> = listOf(
+            Dial, Contacts, Favorites, Settings,
+            SipAccounts, AddEditAccount, DialPadCustomizer,
+            CallerIdCustomizer, SipDiagnostics, NetworkDiagnostics,
+            ReliableIncomingCenter, CallRecordings, BlockedNumbers,
+            DndSettings, NotificationSettings, AudioQualitySettings,
+            RingtoneSettings, CodecsSettings, CountryDialingSettings,
+            About
+        ).associateBy { it.route }
+
+        fun fromRoute(route: String): NavScreen? = BY_ROUTE[route]
+
+        /**
+         * Back-stack persistence (audit m-19): the stack is stored
+         * as its routes joined by "," in a rememberSaveable String
+         * (the same CSV pattern ContactsScreen uses for its
+         * selection), so process death restores the exact stack
+         * instead of dropping the user back on Dial.
+         */
+        fun encodeBackStack(stack: List<NavScreen>): String =
+            stack.joinToString(",") { it.route }
+
+        /**
+         * Inverse of [encodeBackStack]. Unknown routes (a screen
+         * removed in a newer build, corrupt saved state) are
+         * dropped, never crashed on; the result always honours the
+         * app's stack invariant — non-empty, Dial at the root, so
+         * Back from the top lands on Dial and Back at Dial exits.
+         */
+        fun decodeBackStack(encoded: String): List<NavScreen> {
+            val screens = encoded.split(",")
+                .mapNotNull { fromRoute(it.trim()) }
+            return when {
+                screens.isEmpty() -> listOf(Dial)
+                screens.first() == Dial -> screens
+                else -> listOf(Dial) + screens
+            }
+        }
+    }
 }

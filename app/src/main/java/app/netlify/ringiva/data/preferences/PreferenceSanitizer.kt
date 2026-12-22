@@ -45,6 +45,4 @@ object PreferenceSanitizer {
     fun dialCornerRadiusDp(value: Int): Int = clampInt(value, 0, 48)
     fun dialNumberFontSp(value: Int): Int = clampInt(value, 12, 48)
     fun dialLetterFontSp(value: Int): Int = clampInt(value, 5, 20)
-    fun callerIdFontSp(value: Int): Int = clampInt(value, 10, 48)
-    fun autoDeleteDays(value: Int): Int = clampInt(value, 0, 3650)
 }

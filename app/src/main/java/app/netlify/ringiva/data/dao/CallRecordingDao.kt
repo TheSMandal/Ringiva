@@ -14,7 +14,4 @@ interface CallRecordingDao {
 
     @Delete
     suspend fun deleteRecording(recording: CallRecordingEntity)
-
-    @Query("UPDATE call_recordings SET callerName = :name WHERE id = :id")
-    suspend fun renameRecording(id: Long, name: String)
 }

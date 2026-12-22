@@ -68,6 +68,18 @@ class SipAccountDelegate(
             // (epoch-tracked) instead of a stale status.
             SipEngine.recordRegEvent(accountId, statusStr, statusCode)
 
+            // v1.1.26 (NAT64 chain): a carrier NAT64/SIP-ALG rewrite
+            // in the REGISTER response is the signal to upgrade this
+            // account to a native IPv6 NAT64 transport (once per
+            // network). prm.rdata wraps native memory — copy the
+            // message out as a plain String here, inside the callback.
+            try {
+                val wholeMsg = prm.rdata?.wholeMsg
+                if (!wholeMsg.isNullOrBlank()) {
+                    SipEngine.onNat64RewriteDetected(accountId, wholeMsg)
+                }
+            } catch (_: Throwable) {}
+
             // Persist registration status into Room database
             CoroutineScope(Dispatchers.IO).launch {
                 try {

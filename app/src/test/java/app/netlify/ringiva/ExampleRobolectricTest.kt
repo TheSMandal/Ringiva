@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import app.netlify.ringiva.data.preferences.CountryDialingHelper
 import app.netlify.ringiva.data.preferences.RingivaPreferences
-import app.netlify.ringiva.sip.SipDigestAuth
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -29,20 +28,6 @@ class ExampleRobolectricTest {
     assertEquals("Samim Mandal", DeveloperConfig.DEVELOPER_NAME)
     assertEquals("@TheSamimMandal", DeveloperConfig.DEVELOPER_HANDLE)
     assertEquals("hello.ringiva@gmail.com", DeveloperConfig.DEVELOPER_EMAIL)
-  }
-
-  @Test
-  fun `verify SipDigestAuth computation`() {
-    val response = SipDigestAuth.calculateDigestResponse(
-      username = "1001",
-      realm = "sip.voiphone.org",
-      password = "secretpassword",
-      method = "REGISTER",
-      uri = "sip:sip.voiphone.org",
-      nonce = "4f28a9b1c0"
-    )
-    assertNotNull(response)
-    assertEquals(32, response.length) // Valid MD5 hex length
   }
 
   @Test

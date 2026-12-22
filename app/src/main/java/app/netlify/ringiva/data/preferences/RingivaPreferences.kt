@@ -26,21 +26,6 @@ data class DialPadConfig(
 )
 
 @Immutable
-data class CallerIdConfig(
-    val preset: String = "Ringiva Modern",
-    val isFullScreen: Boolean = true,
-    val nameFontSizeSp: Int = 26,
-    val numberFontSizeSp: Int = 18,
-    val uriFontSizeSp: Int = 14,
-    val isBold: Boolean = true,
-    val alignment: String = "Center", // Center, Left, Right
-    val position: String = "Top-Center", // Top-Center, Middle, Card
-    val backgroundMode: String = "Gradient", // Gradient, Blur, Minimal, AMOLED
-    val showSipUri: Boolean = true,
-    val showAccountName: Boolean = true
-)
-
-@Immutable
 data class DndConfig(
     val isEnabled: Boolean = false,
     val scheduled: Boolean = false,
@@ -56,9 +41,10 @@ data class DndConfig(
 
 @Immutable
 data class ThemeConfig(
-    val themeMode: String = "System", // Light, Dark, AMOLED, System, Dynamic, Custom
-    val accentColorHex: String = "#5CB82A", // Ringiva official lime green
-    val dialPadColorHex: String = "#5CB82A"
+    // Exactly the three modes Settings offers and RingivaTheme
+    // implements (audit m-03): the old AMOLED/Dynamic/Custom modes
+    // and accent/dial-pad colours were persisted but never read.
+    val themeMode: String = "System" // Light, Dark, System
 )
 
 @Immutable
@@ -102,17 +88,21 @@ class RingivaPreferences(context: Context) {
     // Type-safe getters (audit m-14): a restored/corrupt value of
     // the wrong type falls back to the default instead of throwing
     // ClassCastException and crash-looping every launch.
+    // FIX (1.1.26): these four getters called THEMSELVES recursively
+    // (shipped in 1.1.25) — StackOverflowError was caught and every
+    // preference load silently returned its default, so saved
+    // settings never survived an app restart. They now read prefs.
     private fun safeBoolean(key: String, default: Boolean): Boolean =
-        try { safeBoolean(key, default) } catch (_: Throwable) { default }
+        try { prefs.getBoolean(key, default) } catch (_: Throwable) { default }
 
     private fun safeInt(key: String, default: Int): Int =
-        try { safeInt(key, default) } catch (_: Throwable) { default }
+        try { prefs.getInt(key, default) } catch (_: Throwable) { default }
 
     private fun safeFloat(key: String, default: Float): Float =
-        try { safeFloat(key, default) } catch (_: Throwable) { default }
+        try { prefs.getFloat(key, default) } catch (_: Throwable) { default }
 
     private fun safeString(key: String, default: String?): String? =
-        try { safeString(key, default) } catch (_: Throwable) { default }
+        try { prefs.getString(key, default) } catch (_: Throwable) { default }
 
     private fun safeStringSet(key: String): Set<String> =
         try {
@@ -123,9 +113,6 @@ class RingivaPreferences(context: Context) {
 
     private val _dialPadConfig = MutableStateFlow(loadDialPadConfig())
     val dialPadConfig: StateFlow<DialPadConfig> = _dialPadConfig.asStateFlow()
-
-    private val _callerIdConfig = MutableStateFlow(loadCallerIdConfig())
-    val callerIdConfig: StateFlow<CallerIdConfig> = _callerIdConfig.asStateFlow()
 
     private val _dndConfig = MutableStateFlow(loadDndConfig())
     val dndConfig: StateFlow<DndConfig> = _dndConfig.asStateFlow()
@@ -391,61 +378,6 @@ class RingivaPreferences(context: Context) {
             )
         )
 
-    // Caller ID
-    fun updateCallerIdConfig(rawConfig: CallerIdConfig) {
-        val config = sanitizeCallerIdConfig(rawConfig)
-        _callerIdConfig.value = config
-        prefs.edit().apply {
-            putString("cid_preset", config.preset)
-            putBoolean("cid_fullscreen", config.isFullScreen)
-            putInt("cid_name_size", config.nameFontSizeSp)
-            putInt("cid_num_size", config.numberFontSizeSp)
-            putInt("cid_uri_size", config.uriFontSizeSp)
-            putBoolean("cid_bold", config.isBold)
-            putString("cid_align", config.alignment)
-            putString("cid_pos", config.position)
-            putString("cid_bg", config.backgroundMode)
-            putBoolean("cid_show_uri", config.showSipUri)
-            putBoolean("cid_show_acc", config.showAccountName)
-            apply()
-        }
-    }
-
-    private fun loadCallerIdConfig(): CallerIdConfig {
-        return CallerIdConfig(
-            preset = safeString("cid_preset", "Ringiva Modern") ?: "Ringiva Modern",
-            isFullScreen = safeBoolean("cid_fullscreen", true),
-            nameFontSizeSp = safeInt("cid_name_size", 26),
-            numberFontSizeSp = safeInt("cid_num_size", 18),
-            uriFontSizeSp = safeInt("cid_uri_size", 14),
-            isBold = safeBoolean("cid_bold", true),
-            alignment = safeString("cid_align", "Center") ?: "Center",
-            position = safeString("cid_pos", "Top-Center") ?: "Top-Center",
-            backgroundMode = safeString("cid_bg", "Gradient") ?: "Gradient",
-            showSipUri = safeBoolean("cid_show_uri", true),
-            showAccountName = safeBoolean("cid_show_acc", true)
-        ).let { sanitizeCallerIdConfig(it) }
-    }
-
-    private fun sanitizeCallerIdConfig(config: CallerIdConfig): CallerIdConfig =
-        config.copy(
-            preset = PreferenceSanitizer.validText(config.preset, "Ringiva Modern", 64),
-            nameFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.nameFontSizeSp),
-            numberFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.numberFontSizeSp),
-            uriFontSizeSp = PreferenceSanitizer.callerIdFontSp(config.uriFontSizeSp),
-            alignment = PreferenceSanitizer.validChoice(
-                config.alignment, setOf("Center", "Left", "Right"), "Center"
-            ),
-            position = PreferenceSanitizer.validChoice(
-                config.position, setOf("Top-Center", "Middle", "Card"), "Top-Center"
-            ),
-            backgroundMode = PreferenceSanitizer.validChoice(
-                config.backgroundMode,
-                setOf("Gradient", "Blur", "Minimal", "AMOLED"),
-                "Gradient"
-            )
-        )
-
     // DND
     fun updateDndConfig(rawConfig: DndConfig) {
         val config = sanitizeDndConfig(rawConfig)
@@ -517,32 +449,26 @@ class RingivaPreferences(context: Context) {
         _themeConfig.value = config
         prefs.edit().apply {
             putString("theme_mode", config.themeMode)
-            putString("theme_accent", config.accentColorHex)
-            putString("theme_dp_color", config.dialPadColorHex)
             apply()
         }
     }
 
     private fun loadThemeConfig(): ThemeConfig {
         return ThemeConfig(
-            themeMode = safeString("theme_mode", "System") ?: "System",
-            accentColorHex = safeString("theme_accent", "#5CB82A") ?: "#5CB82A",
-            dialPadColorHex = safeString("theme_dp_color", "#5CB82A") ?: "#5CB82A"
+            themeMode = safeString("theme_mode", "System") ?: "System"
         ).let { sanitizeThemeConfig(it) }
     }
 
     private fun sanitizeThemeConfig(config: ThemeConfig): ThemeConfig =
         config.copy(
+            // A stored AMOLED/Dynamic/Custom value from an old
+            // version rendered as System before (RingivaTheme's
+            // else branch), so mapping it to System here keeps
+            // the exact same appearance.
             themeMode = PreferenceSanitizer.validChoice(
                 config.themeMode,
-                setOf("Light", "Dark", "AMOLED", "System", "Dynamic", "Custom"),
+                setOf("Light", "Dark", "System"),
                 "System"
-            ),
-            accentColorHex = PreferenceSanitizer.validColorHex(
-                config.accentColorHex, "#5CB82A"
-            ),
-            dialPadColorHex = PreferenceSanitizer.validColorHex(
-                config.dialPadColorHex, "#5CB82A"
             )
         )
 

@@ -18,11 +18,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.netlify.ringiva.sip.CallQualityRating
 import app.netlify.ringiva.ui.theme.SteelGreenDark
 import app.netlify.ringiva.ui.theme.SteelGreenTint
 import app.netlify.ringiva.ui.theme.RingivaCallRed
-import app.netlify.ringiva.ui.theme.RingivaGreen
 
 @Composable
 fun SipRegistrationBadge(
@@ -66,36 +64,3 @@ fun SipRegistrationBadge(
     }
 }
 
-@Composable
-fun CallQualityBadge(
-    rating: CallQualityRating,
-    modifier: Modifier = Modifier
-) {
-    val (bgColor, textColor, label) = when (rating) {
-        CallQualityRating.EXCELLENT -> Triple(RingivaGreen.copy(alpha = 0.15f), RingivaGreen, "Excellent")
-        CallQualityRating.GOOD -> Triple(Color(0xFF10B981).copy(alpha = 0.15f), Color(0xFF10B981), "Good")
-        CallQualityRating.FAIR -> Triple(Color(0xFFF59E0B).copy(alpha = 0.15f), Color(0xFFF59E0B), "Fair")
-        CallQualityRating.POOR -> Triple(RingivaCallRed.copy(alpha = 0.15f), RingivaCallRed, "Poor")
-        CallQualityRating.UNAVAILABLE -> Triple(Color.Gray.copy(alpha = 0.15f), Color.Gray, "Unavailable")
-    }
-
-    Row(
-        modifier = modifier
-            .background(bgColor, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .background(textColor, CircleShape)
-        )
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}

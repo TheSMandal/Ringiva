@@ -15,7 +15,10 @@ import app.netlify.ringiva.data.entity.ContactEntity
  *      anywhere in the number ("80012" matches inside "180012009011");
  *  (b) T9 name matching — the typed digits are read as keypad letters
  *      (2=ABC, 3=DEF, 4=GHI, 5=JKL, 6=MNO, 7=PQRS, 8=TUV, 9=WXYZ)
- *      and matched against the contact / caller name.
+ *      and matched against the contact / caller name. Bengali-script
+ *      names are transliterated to Latin first (see
+ *      [BENGALI_TO_LATIN]), so রুমি matches 7864 ("rumi") exactly
+ *      like a Latin-script "Rumi" (audit m-12).
  *
  * Pure Kotlin (no Android framework): the matching and the highlight
  * ranges are computed here and unit-tested; the UI only renders them.
@@ -65,6 +68,70 @@ object DialSearch {
         }
     }
 
+    /**
+     * Bengali → Latin transliteration for T9 (audit m-12), keyed by
+     * code point so the table is exact regardless of how an editor
+     * would compose the glyphs. The Latin spelling is the one a user
+     * writes for the name, then the ordinary T9 map applies:
+     * রুমি → "rumi" → 7864, সামিম → "samim" → 72646,
+     * হাপিজুল → "hapijul" → 4274585.
+     *
+     * Rules (deterministic, no dictionary):
+     *  - A consonant emits only itself ("kh", "gh", "ch", "jh", "th",
+     *    "dh", "bh", "sh", "ng" for the aspirates / ঙ); vowels come
+     *    from independent vowel letters and dependent signs (matra).
+     *    The inherent vowel of a bare consonant is NOT emitted, so a
+     *    name whose Latin spelling writes that vowel mid-word
+     *    (নজরুল "Nazrul" → here "njrul") only matches its
+     *    consonant+matra skeleton — stated plainly, never guessed.
+     *  - ঐ/ৈ → "oi", ঔ/ৌ → "ou" (pronunciation spelling:
+     *    বৈশাখ "Boishakh"); ফ → "f" (ফারুক "Faruk"); য → "j"
+     *    but য় → "y" (ইয়াসিন skeleton "iyasin", which contains
+     *    "yasin" for T9);
+     *    ড়/ঢ় → "r" (বাড়ি "bari", আষাঢ় "Ashar"); ং → "ng"
+     *    (বাংলা "Bangla"); ঁ → "n" (চাঁদ "Chand"); ঃ → "h";
+     *    ঞ/ণ → "n"; ৎ → "t"; ঋ/ৃ → "ri" (কৃষ্ণ "Krishna" skeleton
+     *    "krishn").
+     *  - Virama (্) emits nothing and joins the conjunct: ক্ষ →
+     *    "ksh", ত্র → "tr". After a virama, য-ফলা is "y"
+     *    (বিদ্যা "Bidya") and ব-ফলা is "w" (বিশ্ব "Bishw").
+     *  - Decomposed spellings found in real contact lists are
+     *    folded to the same result as the precomposed letter:
+     *    ড+় = ড়, ঢ+় = ঢ়, য+় = য় (nukta rewrites the previous
+     *    letter), ে+া = ো ("o"), ে+ৗ = ৌ ("ou").
+     *  - Bengali digits ০-৯ emit their ASCII digit, so a name like
+     *    "রুমি ২" carries a real 2 in its T9 sequence.
+     */
+    private val BENGALI_TO_LATIN: Map<Char, String> = mapOf(
+        // Signs: ঁ ং ঃ
+        '\u0981' to "n", '\u0982' to "ng", '\u0983' to "h",
+        // Independent vowels: অ আ ই ঈ উ ঊ ঋ ঌ এ ঐ ও ঔ
+        '\u0985' to "a", '\u0986' to "a", '\u0987' to "i", '\u0988' to "i",
+        '\u0989' to "u", '\u098A' to "u", '\u098B' to "ri", '\u098C' to "li",
+        '\u098F' to "e", '\u0990' to "oi", '\u0993' to "o", '\u0994' to "ou",
+        // Consonants: ক খ গ ঘ ঙ চ ছ জ ঝ ঞ ট ঠ ড ঢ ণ ত থ দ ধ ন
+        '\u0995' to "k", '\u0996' to "kh", '\u0997' to "g", '\u0998' to "gh", '\u0999' to "ng",
+        '\u099A' to "ch", '\u099B' to "ch", '\u099C' to "j", '\u099D' to "jh", '\u099E' to "n",
+        '\u099F' to "t", '\u09A0' to "th", '\u09A1' to "d", '\u09A2' to "dh", '\u09A3' to "n",
+        '\u09A4' to "t", '\u09A5' to "th", '\u09A6' to "d", '\u09A7' to "dh", '\u09A8' to "n",
+        // প ফ ব ভ ম য র ল শ ষ স হ
+        '\u09AA' to "p", '\u09AB' to "f", '\u09AC' to "b", '\u09AD' to "bh", '\u09AE' to "m",
+        '\u09AF' to "j", '\u09B0' to "r", '\u09B2' to "l",
+        '\u09B6' to "sh", '\u09B7' to "sh", '\u09B8' to "s", '\u09B9' to "h",
+        // Dependent vowel signs (matra): া ি ী ু ূ ৃ ৄ ে ৈ ো ৌ
+        '\u09BE' to "a", '\u09BF' to "i", '\u09C0' to "i", '\u09C1' to "u", '\u09C2' to "u",
+        '\u09C3' to "ri", '\u09C4' to "ri", '\u09C7' to "e", '\u09C8' to "oi",
+        '\u09CB' to "o", '\u09CC' to "ou",
+        // ৎ (khanda ta), ড় ঢ় য় (nukta letters, precomposed)
+        '\u09CE' to "t", '\u09DC' to "r", '\u09DD' to "r", '\u09DF' to "y"
+    )
+
+    private const val BENGALI_VIRAMA = '\u09CD' // ্
+    private const val BENGALI_NUKTA = '\u09BC' // ়
+    private const val BENGALI_E_SIGN = '\u09C7' // ে
+    private const val BENGALI_AA_SIGN = '\u09BE' // া
+    private const val BENGALI_AU_LENGTH = '\u09D7' // ৗ
+
     /** Digits only — spaces, '+', '-', brackets and letters dropped. */
     fun digitsOf(s: String): String = s.filter { it.isDigit() }
 
@@ -72,18 +139,87 @@ object DialSearch {
      * T9 digit sequence for a name, plus the original char index of
      * each digit (non-letters are skipped, so the map lets the UI
      * highlight the exact matched letters in the original name).
+     * Latin letters map exactly as before; Bengali letters go
+     * through [BENGALI_TO_LATIN] first. A Bengali letter that
+     * transliterates to several Latin letters ("kh") contributes
+     * several digits, all indexed to that one original char.
      */
     fun t9DigitsOfName(name: String): Pair<String, List<Int>> {
-        val digits = StringBuilder()
+        // Transliterated Latin letters (lowercase; Bengali digits as
+        // ASCII digits), each with its original char index. Built as
+        // lists so a following nukta / decomposed vowel sign can
+        // rewrite the previous letter (see BENGALI_TO_LATIN rules).
+        val letters = mutableListOf<Char>()
         val indexes = mutableListOf<Int>()
-        name.forEachIndexed { index, ch ->
-            val digit = LETTER_TO_T9_DIGIT[ch.uppercaseChar()]
-            if (digit != null) {
-                digits.append(digit)
+        fun emit(latin: String, index: Int) {
+            for (letter in latin) {
+                letters.add(letter)
                 indexes.add(index)
             }
         }
-        return digits.toString() to indexes
+        var prev: Char? = null
+        name.forEachIndexed { index, ch ->
+            when {
+                ch == BENGALI_VIRAMA -> Unit // joins conjunct, no letter
+                ch == BENGALI_NUKTA -> {
+                    // Decomposed ড়/ঢ়/য়: rewrite the previous letter
+                    // (ড "d"→"r", ঢ "dh"→"r", য "j"→"y"). A nukta
+                    // after anything else is ignored, like any other
+                    // combining mark with no T9 meaning.
+                    when (prev) {
+                        '\u09A1', '\u09AF' -> if (letters.isNotEmpty()) {
+                            letters[letters.lastIndex] =
+                                if (prev == '\u09A1') 'r' else 'y'
+                        }
+                        '\u09A2' -> if (letters.size >= 2) {
+                            letters.removeAt(letters.lastIndex)
+                            indexes.removeAt(indexes.lastIndex)
+                            letters[letters.lastIndex] = 'r'
+                        }
+                        else -> Unit
+                    }
+                }
+                ch == BENGALI_AA_SIGN && prev == BENGALI_E_SIGN -> {
+                    // Decomposed ো (ে+া): "e" becomes "o".
+                    if (letters.isNotEmpty() && letters.last() == 'e') {
+                        letters[letters.lastIndex] = 'o'
+                    }
+                }
+                ch == BENGALI_AU_LENGTH && prev == BENGALI_E_SIGN -> {
+                    // Decomposed ৌ (ে+ৗ): "e" becomes "ou".
+                    if (letters.isNotEmpty() && letters.last() == 'e') {
+                        letters[letters.lastIndex] = 'o'
+                        emit("u", index)
+                    }
+                }
+                ch in '\u09E6'..'\u09EF' -> emit(('0' + (ch - '\u09E6')).toString(), index)
+                ch == '\u09AF' && prev == BENGALI_VIRAMA -> emit("y", index)
+                ch == '\u09AC' && prev == BENGALI_VIRAMA -> emit("w", index)
+                else -> {
+                    val latin = BENGALI_TO_LATIN[ch]
+                    if (latin != null) {
+                        emit(latin, index)
+                    } else if (LETTER_TO_T9_DIGIT.containsKey(ch.uppercaseChar())) {
+                        emit(ch.lowercaseChar().toString(), index)
+                    }
+                    // Anything else (spaces, punctuation, other
+                    // scripts) is skipped, exactly as before.
+                }
+            }
+            prev = ch
+        }
+        val digits = StringBuilder()
+        val digitIndexes = mutableListOf<Int>()
+        for (i in letters.indices) {
+            val letter = letters[i]
+            val digit = LETTER_TO_T9_DIGIT[letter.uppercaseChar()]
+                ?: letter.takeIf { it in '0'..'9' }
+            if (digit != null) {
+                digits.append(digit)
+                digitIndexes.add(indexes[i])
+            }
+        }
+        return digits.toString() to digitIndexes
     }
 
     /** First occurrence of [queryDigits] inside [digits], or null. */
@@ -119,7 +255,9 @@ object DialSearch {
         return ranges
     }
 
-    /** Group sorted char indexes into contiguous inclusive ranges. */
+    /** Group sorted char indexes into contiguous inclusive ranges.
+     *  Duplicate indexes (one Bengali letter transliterating to
+     *  several T9 digits, e.g. খ → "kh") merge into the same range. */
     private fun groupContiguous(indexes: List<Int>): List<IntRange> {
         if (indexes.isEmpty()) return emptyList()
         val sorted = indexes.sorted()
@@ -127,8 +265,8 @@ object DialSearch {
         var start = sorted[0]
         var last = sorted[0]
         for (i in 1 until sorted.size) {
-            if (sorted[i] == last + 1) {
-                last = sorted[i]
+            if (sorted[i] <= last + 1) {
+                if (sorted[i] > last) last = sorted[i]
             } else {
                 ranges.add(start..last)
                 start = sorted[i]

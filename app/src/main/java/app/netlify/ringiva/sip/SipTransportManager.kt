@@ -17,9 +17,20 @@ class SipTransportManager {
     var tcpTransportId = -1
     var tlsTransportId = -1
 
+    // v1.1.26 (NAT64/IPv6 chain): IPv6 transports are created lazily,
+    // only when an account actually selects an IPv6 family — an
+    // IPv4-only setup (the default) never pays for them and behaves
+    // byte-identically to before.
+    var udp6TransportId = -1
+    var tcp6TransportId = -1
+    var tls6TransportId = -1
+
     private var hadUdp = false
     private var hadTcp = false
     private var hadTls = false
+    private var hadUdp6 = false
+    private var hadTcp6 = false
+    private var hadTls6 = false
 
     /**
      * Creates the transport for [transportStr] if it does not exist
@@ -39,13 +50,15 @@ class SipTransportManager {
         ep: Endpoint,
         transportStr: String,
         context: Context? = null,
-        log: (String, Boolean) -> Unit
+        log: (String, Boolean) -> Unit,
+        ipv6: Boolean = false
     ): Int {
         val tp = transportStr.uppercase().trim()
         try {
             when {
                 tp.contains("TLS") -> {
-                    if (tlsTransportId != -1) return tlsTransportId
+                    if (ipv6 && tls6TransportId != -1) return tls6TransportId
+                    if (!ipv6 && tlsTransportId != -1) return tlsTransportId
                     val caBundle = context?.let { systemCaBundlePath(it) }
                     if (caBundle == null) {
                         log(
@@ -62,30 +75,65 @@ class SipTransportManager {
                         tlsConfig.requireClientCert = false
                         tlsConfig.caListFile = caBundle
                     }
-                    tlsTransportId = ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tlsTpCfg)
-                    hadTls = true
-                    log("Created TLS transport id=$tlsTransportId (system CA verification)", false)
-                    return tlsTransportId
+                    return if (ipv6) {
+                        tls6TransportId = ep.transportCreate(
+                            pjsip_transport_type_e.PJSIP_TRANSPORT_TLS6, tlsTpCfg
+                        )
+                        hadTls6 = true
+                        log("Created TLS6 transport id=$tls6TransportId (system CA verification)", false)
+                        tls6TransportId
+                    } else {
+                        tlsTransportId = ep.transportCreate(
+                            pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tlsTpCfg
+                        )
+                        hadTls = true
+                        log("Created TLS transport id=$tlsTransportId (system CA verification)", false)
+                        tlsTransportId
+                    }
                 }
                 tp.contains("TCP") -> {
+                    if (ipv6) {
+                        if (tcp6TransportId != -1) return tcp6TransportId
+                        tcp6TransportId = ep.transportCreate(
+                            pjsip_transport_type_e.PJSIP_TRANSPORT_TCP6,
+                            TransportConfig().apply { port = 0 }
+                        )
+                        hadTcp6 = true
+                        log("Created TCP6 transport id=$tcp6TransportId", false)
+                        return tcp6TransportId
+                    }
                     if (tcpTransportId != -1) return tcpTransportId
-                    val tcpTpCfg = TransportConfig().apply { port = 0 }
-                    tcpTransportId = ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TCP, tcpTpCfg)
+                    tcpTransportId = ep.transportCreate(
+                        pjsip_transport_type_e.PJSIP_TRANSPORT_TCP,
+                        TransportConfig().apply { port = 0 }
+                    )
                     hadTcp = true
                     log("Created TCP transport id=$tcpTransportId", false)
                     return tcpTransportId
                 }
                 else -> {
+                    if (ipv6) {
+                        if (udp6TransportId != -1) return udp6TransportId
+                        udp6TransportId = ep.transportCreate(
+                            pjsip_transport_type_e.PJSIP_TRANSPORT_UDP6,
+                            TransportConfig().apply { port = 0 }
+                        )
+                        hadUdp6 = true
+                        log("Created UDP6 transport id=$udp6TransportId", false)
+                        return udp6TransportId
+                    }
                     if (udpTransportId != -1) return udpTransportId
-                    val sipTpCfg = TransportConfig().apply { port = 0 }
-                    udpTransportId = ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_UDP, sipTpCfg)
+                    udpTransportId = ep.transportCreate(
+                        pjsip_transport_type_e.PJSIP_TRANSPORT_UDP,
+                        TransportConfig().apply { port = 0 }
+                    )
                     hadUdp = true
                     log("Created UDP transport id=$udpTransportId", false)
                     return udpTransportId
                 }
             }
         } catch (e: Exception) {
-            log("Failed to create $tp transport: ${e.message}", true)
+            log("Failed to create $tp${if (ipv6) "6" else ""} transport: ${e.message}", true)
             return -1
         }
     }
@@ -96,10 +144,12 @@ class SipTransportManager {
      * pinned to its transport via `sipConfig.transportId` instead of
      * letting PJSIP pick one.
      */
-    fun transportIdFor(transportStr: String): Int = when {
-        transportStr.uppercase().contains("TLS") -> tlsTransportId
-        transportStr.uppercase().contains("TCP") -> tcpTransportId
-        else -> udpTransportId
+    fun transportIdFor(transportStr: String, ipv6: Boolean = false): Int = when {
+        transportStr.uppercase().contains("TLS") ->
+            if (ipv6) tls6TransportId else tlsTransportId
+        transportStr.uppercase().contains("TCP") ->
+            if (ipv6) tcp6TransportId else tcpTransportId
+        else -> if (ipv6) udp6TransportId else udpTransportId
     }
 
     /**
@@ -112,21 +162,25 @@ class SipTransportManager {
         hadUdp = false
         hadTcp = false
         hadTls = false
+        hadUdp6 = false
+        hadTcp6 = false
+        hadTls6 = false
     }
 
     private fun closeTransportIds(ep: Endpoint, log: (String, Boolean) -> Unit) {
-        if (udpTransportId != -1) {
-            try { ep.transportClose(udpTransportId) } catch (e: Throwable) { log("close UDP transport failed: ${e.message}", true) }
-            udpTransportId = -1
+        fun close(id: Int, name: String) {
+            if (id != -1) {
+                try { ep.transportClose(id) } catch (e: Throwable) {
+                    log("close $name transport failed: ${e.message}", true)
+                }
+            }
         }
-        if (tcpTransportId != -1) {
-            try { ep.transportClose(tcpTransportId) } catch (e: Throwable) { log("close TCP transport failed: ${e.message}", true) }
-            tcpTransportId = -1
-        }
-        if (tlsTransportId != -1) {
-            try { ep.transportClose(tlsTransportId) } catch (e: Throwable) { log("close TLS transport failed: ${e.message}", true) }
-            tlsTransportId = -1
-        }
+        close(udpTransportId, "UDP"); udpTransportId = -1
+        close(tcpTransportId, "TCP"); tcpTransportId = -1
+        close(tlsTransportId, "TLS"); tlsTransportId = -1
+        close(udp6TransportId, "UDP6"); udp6TransportId = -1
+        close(tcp6TransportId, "TCP6"); tcp6TransportId = -1
+        close(tls6TransportId, "TLS6"); tls6TransportId = -1
     }
 
     /**
@@ -140,14 +194,28 @@ class SipTransportManager {
         val wantUdp = hadUdp
         val wantTcp = hadTcp
         val wantTls = hadTls
+        val wantUdp6 = hadUdp6
+        val wantTcp6 = hadTcp6
+        val wantTls6 = hadTls6
         closeTransportIds(ep, log)
         hadUdp = false
         hadTcp = false
         hadTls = false
+        hadUdp6 = false
+        hadTcp6 = false
+        hadTls6 = false
         if (wantUdp) createTransport(ep, "UDP", context, log)
         if (wantTcp) createTransport(ep, "TCP", context, log)
         if (wantTls) createTransport(ep, "TLS", context, log)
-        log("Transports recreated: UDP=$udpTransportId, TCP=$tcpTransportId, TLS=$tlsTransportId", false)
+        if (wantUdp6) createTransport(ep, "UDP", context, log, ipv6 = true)
+        if (wantTcp6) createTransport(ep, "TCP", context, log, ipv6 = true)
+        if (wantTls6) createTransport(ep, "TLS", context, log, ipv6 = true)
+        log(
+            "Transports recreated: UDP=$udpTransportId, TCP=$tcpTransportId, " +
+                "TLS=$tlsTransportId, UDP6=$udp6TransportId, TCP6=$tcp6TransportId, " +
+                "TLS6=$tls6TransportId",
+            false
+        )
     }
 
     companion object {

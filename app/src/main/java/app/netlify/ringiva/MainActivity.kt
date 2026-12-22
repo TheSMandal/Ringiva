@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -27,7 +28,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.netlify.ringiva.data.entity.SipAccountEntity
 import app.netlify.ringiva.sip.SipEngine
 import app.netlify.ringiva.ui.components.UpdateAvailableDialog
 import app.netlify.ringiva.ui.components.VivoContactsIcon
@@ -288,19 +288,41 @@ class MainActivity : ComponentActivity() {
             // Dial is the root: Back there exits the app as before.
             // Bottom-nav tab switches reset the stack to [Dial, tab],
             // so Back from any main tab lands on Dial.
-            var backStack by remember { mutableStateOf(listOf<NavScreen>(NavScreen.Dial)) }
+            //
+            // FIX (1.1.26, audit m-19): the stack survives process
+            // death. It is held as a route CSV in rememberSaveable
+            // (the ContactsScreen selection pattern) and decoded on
+            // every change; normal navigation behaviour is unchanged.
+            var backStackCsv by rememberSaveable {
+                mutableStateOf(NavScreen.encodeBackStack(listOf(NavScreen.Dial)))
+            }
+            val backStack: List<NavScreen> =
+                remember(backStackCsv) { NavScreen.decodeBackStack(backStackCsv) }
+            fun setBackStack(stack: List<NavScreen>) {
+                backStackCsv = NavScreen.encodeBackStack(stack)
+            }
             val currentScreen: NavScreen = backStack.last()
             fun navigateTo(screen: NavScreen) {
-                if (screen != backStack.last()) backStack = backStack + screen
+                if (screen != backStack.last()) setBackStack(backStack + screen)
             }
             fun goBack() {
-                if (backStack.size > 1) backStack = backStack.dropLast(1)
+                if (backStack.size > 1) setBackStack(backStack.dropLast(1))
             }
             fun resetToTab(tab: NavScreen) {
-                backStack = if (tab == NavScreen.Dial) listOf(NavScreen.Dial)
-                else listOf(NavScreen.Dial, tab)
+                setBackStack(
+                    if (tab == NavScreen.Dial) listOf(NavScreen.Dial)
+                    else listOf(NavScreen.Dial, tab)
+                )
             }
-            var accountToEdit by remember { mutableStateOf<SipAccountEntity?>(null) }
+            // FIX (1.1.26, audit m-19): the account being edited also
+            // survives process death — by id, not by entity (the
+            // entity is not parcelable and must never be stale). 0 =
+            // adding a new account (Room autoGenerate ids start at
+            // 1). The entity is resolved from the live accounts flow,
+            // so the edit screen always edits the current row.
+            var accountToEditId by rememberSaveable { mutableStateOf(0L) }
+            val accounts by viewModel.accounts.collectAsState()
+            val accountToEdit = accounts.firstOrNull { it.id == accountToEditId }
             // In-call Contacts: the Contacts button on the call screen
             // opens the contact list over the call (the call keeps
             // running); the banner returns to the call screen.
@@ -316,7 +338,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(sipTarget) {
                 if (sipTarget != null) {
                     viewModel.setEnteredNumber(sipTarget)
-                    backStack = listOf(NavScreen.Dial)
+                    setBackStack(listOf(NavScreen.Dial))
                     pendingSipTarget = null
                 }
             }
@@ -325,9 +347,7 @@ class MainActivity : ComponentActivity() {
                 NavScreen.Dial,
                 NavScreen.Contacts,
                 NavScreen.Favorites,
-                NavScreen.Settings,
-                NavScreen.Keypad,
-                NavScreen.Recents
+                NavScreen.Settings
             )
 
             // Back stack management: system Back pops the stack; at
@@ -402,7 +422,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // 3. Normal App Navigation
                     else {
-                        val isDialTab = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
+                        val isDialTab = currentScreen == NavScreen.Dial
                         Scaffold(
                             topBar = {
                                 if (isMainTab) {
@@ -430,7 +450,7 @@ class MainActivity : ComponentActivity() {
                             Box(modifier = Modifier.padding(paddingValues)) {
                                 when (currentScreen) {
                                     // 4 Main Tabs
-                                    is NavScreen.Dial, is NavScreen.Keypad, is NavScreen.Recents -> KeypadScreen(
+                                    is NavScreen.Dial -> KeypadScreen(
                                         viewModel = viewModel,
                                         onNavigateToAccounts = { navigateTo(NavScreen.SipAccounts) },
                                         onNavigateToCustomizer = { navigateTo(NavScreen.DialPadCustomizer) }
@@ -464,19 +484,40 @@ class MainActivity : ComponentActivity() {
                                         viewModel = viewModel,
                                         onBack = { goBack() },
                                         onAddNewAccount = {
-                                            accountToEdit = null
+                                            accountToEditId = 0L
                                             navigateTo(NavScreen.AddEditAccount)
                                         },
                                         onEditAccount = { acc ->
-                                            accountToEdit = acc
+                                            accountToEditId = acc.id
                                             navigateTo(NavScreen.AddEditAccount)
                                         }
                                     )
-                                    is NavScreen.AddEditAccount -> AddEditAccountScreen(
-                                        accountToEdit = accountToEdit,
-                                        viewModel = viewModel,
-                                        onBack = { goBack() }
-                                    )
+                                    is NavScreen.AddEditAccount -> {
+                                        // FIX (1.1.26, audit m-19): after
+                                        // process death the edit id is
+                                        // restored before the accounts
+                                        // flow emits. Composing the form
+                                        // in that window would seed it as
+                                        // "New SIP Account" with a blank
+                                        // password (the password field is
+                                        // plain remember), and Save would
+                                        // create a duplicate / overwrite
+                                        // the password. Hold the screen
+                                        // until the row resolves; in
+                                        // normal navigation the account is
+                                        // already in the flow, so nothing
+                                        // changes. If the account was
+                                        // deleted while the process was
+                                        // dead this stays blank and system
+                                        // Back still pops the stack.
+                                        if (accountToEditId == 0L || accountToEdit != null) {
+                                            AddEditAccountScreen(
+                                                accountToEdit = accountToEdit,
+                                                viewModel = viewModel,
+                                                onBack = { goBack() }
+                                            )
+                                        }
+                                    }
                                     is NavScreen.DialPadCustomizer -> DialPadCustomizerScreen(
                                         viewModel = viewModel,
                                         onBack = { goBack() }
@@ -497,21 +538,7 @@ class MainActivity : ComponentActivity() {
                                         viewModel = viewModel,
                                         onBack = { goBack() },
                                         onNavigateToAddAccount = {
-                                            accountToEdit = null
-                                            navigateTo(NavScreen.AddEditAccount)
-                                        }
-                                    )
-                                    // m2: these routes previously fell into
-                                    // else -> KeypadScreen. They are the
-                                    // Reliable Incoming Center's territory
-                                    // (permissions + battery/background), so
-                                    // route them there — logic-only routing,
-                                    // no new UI.
-                                    is NavScreen.PermissionsCenter, is NavScreen.BatteryBackgroundCenter -> ReliableIncomingCenterScreen(
-                                        viewModel = viewModel,
-                                        onBack = { goBack() },
-                                        onNavigateToAddAccount = {
-                                            accountToEdit = null
+                                            accountToEditId = 0L
                                             navigateTo(NavScreen.AddEditAccount)
                                         }
                                     )
@@ -759,7 +786,7 @@ fun RingivaBottomNav(
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val inactiveColor = if (isDarkTheme) VivoNavInactiveDark else VivoNavInactiveLight
 
-    val isDialSelected = currentScreen == NavScreen.Dial || currentScreen == NavScreen.Keypad || currentScreen == NavScreen.Recents
+    val isDialSelected = currentScreen == NavScreen.Dial
     val isContactsSelected = currentScreen == NavScreen.Contacts
     val isFavSelected = currentScreen == NavScreen.Favorites
 

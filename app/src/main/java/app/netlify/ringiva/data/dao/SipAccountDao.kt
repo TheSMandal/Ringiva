@@ -18,9 +18,6 @@ interface SipAccountDao {
     @Query("SELECT * FROM sip_accounts WHERE id = :id LIMIT 1")
     suspend fun getAccountById(id: Long): SipAccountEntity?
 
-    @Query("SELECT * FROM sip_accounts WHERE isDefault = 1 LIMIT 1")
-    suspend fun getDefaultAccount(): SipAccountEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAccount(account: SipAccountEntity): Long
 

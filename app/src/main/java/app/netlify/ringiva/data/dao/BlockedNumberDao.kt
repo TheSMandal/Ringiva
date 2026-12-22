@@ -17,7 +17,4 @@ interface BlockedNumberDao {
 
     @Delete
     suspend fun deleteBlocked(blocked: BlockedNumberEntity)
-
-    @Query("SELECT COUNT(*) FROM blocked_numbers WHERE pattern = :pattern")
-    suspend fun isBlocked(pattern: String): Int
 }

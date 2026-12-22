@@ -24,12 +24,13 @@ import app.netlify.ringiva.data.entity.SipAccountEntity
  *    UI-stream wording fix.
  *  - Display name: quoted display part of AccountConfig.idUri —
  *    wired here, escaped.
- *  - Outbound Caller ID: NOT sent. pjsua2 has no per-account CLI /
- *    P-Asserted-Identity field, and substituting the CLI for the
- *    identity user would break registration/auth on providers where
- *    username != CLI (and would be identity spoofing where it is not
- *    assigned). Stored value is preserved; it is never silently
- *    turned into a different identity. Recorded choice, v1.1.25.
+ *  - Outbound Caller ID (v1.1.26): sent as P-Asserted-Identity +
+ *    Remote-Party-ID headers (regConfig.headers on REGISTER,
+ *    CallOpParam txOption on INVITE) when set and sanitised. The
+ *    identity user is never substituted — registration/auth keep
+ *    the real username; providers that honour PAI/RPID present the
+ *    CLI, others ignore the headers. Empty CLI = no headers,
+ *    exactly the previous behaviour.
  *  - User-Agent: UaConfig.userAgent is endpoint-global in pjsua2 —
  *    there is no per-account UA field. [endpointUserAgent] picks the
  *    default enabled account's UA for the endpoint; changing it
@@ -40,15 +41,25 @@ import app.netlify.ringiva.data.entity.SipAccountEntity
  *    handling that matters for Alliance. The toggle is reported
  *    via [EffectiveAccountConfig.rportRequested] but cannot be
  *    applied per account — recorded, not faked.
- *  - DNS SRV: no per-account field either; UaConfig.nameserver is
- *    endpoint-global and SRV resolution is a resolver property.
- *    Reported via [EffectiveAccountConfig.dnsSrvRequested] for the
- *    engine stream; not faked per account.
- *  - STUN: diagnostics-only by decision. Signalling STUN stays
- *    DISABLED (CGNAT: a STUN-derived public address in Via/Contact
- *    can make a private SBC fail to route the 401 back — v1.1.17
- *    DialDuo parity). The stored stunServer is used by the SIP
- *    Diagnostics STUN test only, never by registration.
+ *  - DNS SRV (v1.1.26): resolved app-side by SipDnsResolver
+ *    (RFC 3263) when [EffectiveAccountConfig.dnsSrvRequested] and
+ *    the written port is the transport default; the SRV target is
+ *    routed via a loose-route proxy URI, registrar URI unchanged.
+ *    No SRV record = plain host:port, exactly as before.
+ *  - STUN: signalling STUN stays DISABLED (CGNAT: a STUN-derived
+ *    public address in Via/Contact can make a private SBC fail to
+ *    route the 401 back — v1.1.17 DialDuo parity). The stored
+ *    stunServer feeds SIP Diagnostics and, only when the account
+ *    explicitly enables ICE, the endpoint STUN list at next engine
+ *    start (opt-in; the proven libInit probe stall is never paid
+ *    by accounts that did not ask for ICE).
+ *  - SRTP (v1.1.26): libsrtp is compiled into libpjsua2.so
+ *    (verified symbols); [EffectiveAccountConfig.srtpMode] maps to
+ *    AccountMediaConfig.srtpUse. Default Off = previous behaviour.
+ *  - IP version (v1.1.26): [EffectiveAccountConfig.ipVersion]
+ *    selects the transport family (IPv4 default = previous
+ *    behaviour; IPv6/Dual opt-in, NAT64 detection can still rescue
+ *    an IPv4 account on a NAT64-only link).
  */
 object AccountConfigPolicy {
 
@@ -68,11 +79,44 @@ object AccountConfigPolicy {
         val userAgent: String,
         val rportRequested: Boolean,
         val dnsSrvRequested: Boolean,
-        /** Always true: STUN never reaches signalling (see class doc). */
-        val stunDiagnosticsOnly: Boolean = true,
-        /** Always false: CLI is never substituted into the identity. */
-        val callerIdSent: Boolean = false
+        /** Sanitised CLI for PAI/RPID headers; blank = send none. */
+        val callerId: String = "",
+        /** "Off" / "Optional" / "Mandatory" (normalised). */
+        val srtpMode: String = "Off",
+        /** "IPv4" / "IPv6" / "Dual" (normalised). */
+        val ipVersion: String = "IPv4",
+        /** True when the account explicitly opted into ICE. */
+        val iceEnabled: Boolean = false,
+        /** Stored STUN server (diagnostics + opt-in ICE endpoint list). */
+        val stunServer: String = ""
     )
+
+    /** Normalised SRTP mode; anything unknown is Off (safe default). */
+    fun normalizeSrtpMode(raw: String): String =
+        when (raw.trim().lowercase()) {
+            "optional" -> "Optional"
+            "mandatory" -> "Mandatory"
+            else -> "Off"
+        }
+
+    /** Normalised IP version; anything unknown is IPv4 (today). */
+    fun normalizeIpVersion(raw: String): String =
+        when (raw.trim().uppercase()) {
+            "IPV6" -> "IPv6"
+            "DUAL" -> "Dual"
+            else -> "IPv4"
+        }
+
+    /**
+     * CLI safe for a P-Asserted-Identity header value: digits, +,
+     * *, # and SIP user-part punctuation only, length capped.
+     * Anything else (spaces, quotes, angle brackets, controls) is
+     * stripped so the header can never break SIP framing.
+     */
+    fun sanitizeCallerId(raw: String): String =
+        raw.trim()
+            .filter { it.isLetterOrDigit() || it in "+*#-._~" }
+            .take(64)
 
     fun effective(
         account: SipAccountEntity,
@@ -113,7 +157,12 @@ object AccountConfigPolicy {
             displayName = displayName,
             userAgent = effectiveUserAgent(account.userAgent, appVersion),
             rportRequested = account.rport,
-            dnsSrvRequested = account.dnsSrv
+            dnsSrvRequested = account.dnsSrv,
+            callerId = sanitizeCallerId(account.callerId),
+            srtpMode = normalizeSrtpMode(account.srtpMode),
+            ipVersion = normalizeIpVersion(account.ipVersion),
+            iceEnabled = account.iceEnabled,
+            stunServer = account.stunServer.trim()
         )
     }
 
@@ -205,7 +254,14 @@ object AccountFormPolicy {
         val rport: Boolean,
         val keepAlive: Boolean,
         val dnsSrv: Boolean,
-        val userAgent: String
+        val userAgent: String,
+        // v1.1.26 (M-18): media/NAT fields, now visible in Advanced.
+        val iceEnabled: Boolean = false,
+        val turnServer: String = "",
+        val turnUsername: String = "",
+        val turnPasswordEncrypted: String = "",
+        val srtpMode: String = "Off",
+        val ipVersion: String = "IPv4"
     )
 
     sealed class Result {
@@ -276,7 +332,13 @@ object AccountFormPolicy {
                 rport = fields.rport,
                 keepAlive = fields.keepAlive,
                 dnsSrv = fields.dnsSrv,
-                userAgent = fields.userAgent.trim()
+                userAgent = fields.userAgent.trim(),
+                iceEnabled = fields.iceEnabled,
+                turnServer = fields.turnServer.trim(),
+                turnUsername = fields.turnUsername.trim(),
+                turnPasswordEncrypted = fields.turnPasswordEncrypted,
+                srtpMode = AccountConfigPolicy.normalizeSrtpMode(fields.srtpMode),
+                ipVersion = AccountConfigPolicy.normalizeIpVersion(fields.ipVersion)
             )
         )
     }

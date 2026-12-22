@@ -119,7 +119,6 @@ fun ActiveCallScreen(
         CallState.RINGING -> "Ringing..."
         CallState.CONNECTED -> durationText
         CallState.ON_HOLD -> "On Hold ($durationText)"
-        CallState.TRANSFERRING -> "Transferring..."
         CallState.DISCONNECTED -> "Call Ended"
         else -> "Connecting..."
     }

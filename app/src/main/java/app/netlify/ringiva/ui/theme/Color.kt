@@ -2,46 +2,17 @@ package app.netlify.ringiva.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Vivo Stock & Ringiva Official Brand Colors
-val VivoGreen = Color(0xFF25D366)
+// Ringiva brand colours
 // Steel Pro green (#22C55E, from the picked preview design #10) — the
 // green brand/call elements use this exact value.
 val RingivaGreen = Color(0xFF22C55E)
-val RingivaGreenDark = Color(0xFF1EAE54)
-val RingivaGreenLight = Color(0xFF4ADE80)
 
 // Steel Pro (#10) tokens — exact values from the v11 preview design.
-val SteelBlue = Color(0xFF2563EB)
-val SteelBlueLight = Color(0xFF3B82F6) // == RingivaCallBlue; keep both names, one value
 val SteelBorder = Color(0xFFCBD5E1)
-val SteelCallGreen = Color(0xFF22C55E)
 val SteelGreenDark = Color(0xFF16A34A)
 val SteelGreenTint = Color(0xFFDCFCE7)
-val SteelTeal = Color(0xFF14B8A6)
-val SteelDockInactive = Color(0xFF6B7280)
 
 val RingivaCallRed = Color(0xFFEF4444)
-val RingivaCallBlue = Color(0xFF3B82F6)
-
-// Vivo Stock Phone Dark Theme Colors (Pure Black / Near-Black)
-val RingivaDarkBg = Color(0xFF000000)
-val RingivaDarkSurface = Color(0xFF121212)
-val RingivaDarkCard = Color(0xFF1C1C1E)
-val RingivaDarkTextPrimary = Color(0xFFFFFFFF)
-val RingivaDarkTextSecondary = Color(0xFF8E8E93)
-val VivoDivider = Color(0xFF242426)
-
-// Light Theme Colors — Steel Pro background (#F1F5F9, from design #10)
-val RingivaLightBg = Color(0xFFF1F5F9)
-val RingivaLightSurface = Color(0xFFFFFFFF)
-val RingivaLightCard = Color(0xFFF1F5F9)
-val RingivaLightTextPrimary = Color(0xFF0F172A)
-val RingivaLightTextSecondary = Color(0xFF64748B)
-
-// AMOLED Theme Colors
-val RingivaAmoledBg = Color(0xFF000000)
-val RingivaAmoledSurface = Color(0xFF0D0D0D)
-val RingivaAmoledCard = Color(0xFF181818)
 
 // ---------------------------------------------------------------------------
 // Vivo Stock (v15, v1.1.4) — measured from the user's Vivo screenshots.

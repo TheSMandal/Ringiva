@@ -74,6 +74,19 @@ fun AddEditAccountScreen(
     var keepAlive by rememberSaveable { mutableStateOf(accountToEdit?.keepAlive ?: true) }
     var dnsSrv by rememberSaveable { mutableStateOf(accountToEdit?.dnsSrv ?: true) }
     var userAgent by rememberSaveable { mutableStateOf(accountToEdit?.userAgent ?: "Ringiva/${BuildConfig.VERSION_NAME} (Android; Samim Mandal)") }
+    // v1.1.26 (M-18): ICE/TURN/SRTP/IP-version are real, wired
+    // settings now. Defaults keep every existing account identical:
+    // ICE off, no TURN, SRTP off, IPv4.
+    var iceEnabled by rememberSaveable { mutableStateOf(accountToEdit?.iceEnabled ?: false) }
+    var turnServer by rememberSaveable { mutableStateOf(accountToEdit?.turnServer ?: "") }
+    var turnUsername by rememberSaveable { mutableStateOf(accountToEdit?.turnUsername ?: "") }
+    val storedTurnPassword = remember(accountToEdit?.id) {
+        accountToEdit?.turnPasswordEncrypted?.takeIf { it.isNotBlank() }
+            ?.let { KeystoreHelper.decryptResult(it).getOrNull() } ?: ""
+    }
+    var turnPassword by remember { mutableStateOf(storedTurnPassword) }
+    var srtpMode by rememberSaveable { mutableStateOf(accountToEdit?.srtpMode ?: "Off") }
+    var ipVersion by rememberSaveable { mutableStateOf(accountToEdit?.ipVersion ?: "IPv4") }
 
     val isTesting by viewModel.isTestingRegistration.collectAsState()
     val testReport by viewModel.testReport.collectAsState()
@@ -90,6 +103,18 @@ fun AddEditAccountScreen(
                 android.widget.Toast.LENGTH_LONG
             ).show()
             return null
+        }
+        val turnEncrypted = if (turnPassword.isBlank()) {
+            ""
+        } else {
+            KeystoreHelper.encryptResult(turnPassword).getOrElse {
+                android.widget.Toast.makeText(
+                    screenContext,
+                    "TURN password could not be saved securely. Account not saved.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return null
+            }
         }
         return when (val result = viewModel.buildAccountForm(
             accountToEdit,
@@ -113,7 +138,13 @@ fun AddEditAccountScreen(
                 rport = rport,
                 keepAlive = keepAlive,
                 dnsSrv = dnsSrv,
-                userAgent = userAgent
+                userAgent = userAgent,
+                iceEnabled = iceEnabled,
+                turnServer = turnServer,
+                turnUsername = turnUsername,
+                turnPasswordEncrypted = turnEncrypted,
+                srtpMode = srtpMode,
+                ipVersion = ipVersion
             )
         )) {
             is app.netlify.ringiva.data.AccountFormPolicy.Result.Success -> result.account
@@ -408,6 +439,76 @@ fun AddEditAccountScreen(
                 ) {
                     Text("DNS SRV Record Lookup")
                     Switch(checked = dnsSrv, onCheckedChange = { dnsSrv = it })
+                }
+
+                // v1.1.26 (M-18): ICE opt-in. Off = direct media
+                // exactly as before; on = ICE candidates (STUN server
+                // above is used for srflx candidates from next app
+                // start).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("ICE (NAT Traversal)")
+                    Switch(checked = iceEnabled, onCheckedChange = { iceEnabled = it })
+                }
+
+                OutlinedTextField(
+                    value = turnServer,
+                    onValueChange = { turnServer = it },
+                    label = { Text("TURN Server (optional)") },
+                    placeholder = { Text("e.g. turn.provider.com:3478 — leave empty for none") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = turnUsername,
+                    onValueChange = { turnUsername = it },
+                    label = { Text("TURN Username (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = turnPassword,
+                    onValueChange = { turnPassword = it },
+                    label = { Text("TURN Password (optional)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("SRTP Media Encryption", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        listOf("Off", "Optional", "Mandatory").forEach { mode ->
+                            FilterChip(
+                                selected = srtpMode == mode,
+                                onClick = { srtpMode = mode },
+                                label = { Text(mode) }
+                            )
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("IP Version", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        listOf("IPv4", "IPv6", "Dual").forEach { v ->
+                            FilterChip(
+                                selected = ipVersion == v,
+                                onClick = { ipVersion = v },
+                                label = { Text(v) }
+                            )
+                        }
+                    }
                 }
             }
 

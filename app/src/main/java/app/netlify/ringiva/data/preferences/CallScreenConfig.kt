@@ -113,19 +113,6 @@ data class CallScreenConfig(
             )
         }
 
-        /** Legacy presets (pre-v1.1.7). Kept so saved configs still
-         *  load; they now resolve to the matching new design. */
-        fun getPresetConfig(presetName: String): CallScreenConfig {
-            val designId = CallScreenDesigns.idForOldPreset(presetName)
-            // "Custom" keeps the user's overrides; anything else is the
-            // matching design's stock look.
-            return if (presetName == "Custom") {
-                CallScreenConfig(preset = "vivo", backgroundType = "Gradient", gradientId = "vivo_neon")
-            } else {
-                forDesign(designId)
-            }
-        }
-
         fun getGradientBrush(gradientId: String): Brush {
             return when (gradientId) {
                 "vivo_neon" -> Brush.verticalGradient(
