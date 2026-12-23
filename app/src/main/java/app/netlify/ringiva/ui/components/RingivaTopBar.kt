@@ -70,7 +70,11 @@ fun RingivaTopBar(
                 .clickable { onAccountClick() }
                 .padding(end = 4.dp)
         ) {
-            SipRegistrationBadge(status = currentAccount?.status ?: "Disabled")
+            SipRegistrationBadge(
+                status = currentAccount?.let {
+                    if (it.isEnabled) it.status else "Disabled"
+                } ?: "Disabled"
+            )
         }
 
         IconButton(onClick = onReliableCenterClick) {

@@ -273,4 +273,264 @@ class SipUriIdentityFixTest {
         assertEquals("", blank.title)
         assertEquals("", blank.number)
     }
+
+    // ---- v1.1.27 caller-name hardening: placeholder labels are
+    // never a real name, and history stores the contact name first.
+
+    @Test
+    fun testIsPlaceholderLabel_variantsCasingWhitespace() {
+        for (label in listOf(
+            "Anonymous", "Unknown", "Withheld", "Private", "Unavailable",
+            // "restricted" is already an anonymous label in
+            // BlockedMatcher's ANONYMOUS_USERS.
+            "Restricted",
+            "anonymous", "UNKNOWN", "  Withheld  ", "\"Private\"", "'Unavailable'"
+        )) {
+            assertTrue(label, SipUriUtils.isPlaceholderLabel(label))
+        }
+        // No overreach: compound labels and real names are kept.
+        for (label in listOf(
+            "Anonymous Caller", "Private Number", "Unknown Caller",
+            "Unknowns", "Laltu", "Ringiva", ""
+        )) {
+            assertFalse(label, SipUriUtils.isPlaceholderLabel(label))
+        }
+    }
+
+    @Test
+    fun testBuildIdentity_placeholderFromNameShowsNumberOnce() {
+        for (label in listOf("Anonymous", "Unknown", "Withheld", "Private", "Unavailable", "Restricted")) {
+            val id = SipUriUtils.buildIdentity(
+                rawName = label,
+                rawNumberOrUri = "sip:919775663225@10.22.254.2:5060"
+            )
+            assertEquals(label, "+91 97756 63225", id.displayName)
+            assertEquals(label, "", id.displayNumber)
+            assertFalse(id.isKnownContact)
+        }
+        // Casing / whitespace / quoted embedded form.
+        val messy = SipUriUtils.buildIdentity(
+            rawName = "  aNoNyMoUs  ",
+            rawNumberOrUri = "\"Withheld\" <sip:919775663225@10.22.254.2:5060>"
+        )
+        assertEquals("+91 97756 63225", messy.displayName)
+        assertEquals("", messy.displayNumber)
+    }
+
+    @Test
+    fun testBuildIdentity_placeholderFallsThroughPrecedence() {
+        // Placeholder CNAP -> real From name.
+        val fromWins = SipUriUtils.buildIdentity(
+            rawName = "Rahul Sharma",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            networkDisplayName = "Anonymous"
+        )
+        assertEquals("Rahul Sharma", fromWins.displayName)
+        assertEquals("+91 97756 63225", fromWins.displayNumber)
+
+        // Placeholder From -> real CNAP name.
+        val cnapWins = SipUriUtils.buildIdentity(
+            rawName = "Unknown",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            networkDisplayName = "Rahul Sharma"
+        )
+        assertEquals("Rahul Sharma", cnapWins.displayName)
+        assertEquals("+91 97756 63225", cnapWins.displayNumber)
+
+        // Placeholder CNAP + From -> saved contact.
+        val contactWins = SipUriUtils.buildIdentity(
+            rawName = "Private",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            resolvedContactName = "Laltu",
+            networkDisplayName = "Unavailable"
+        )
+        assertEquals("Laltu", contactWins.displayName)
+        assertEquals("+91 97756 63225", contactWins.displayNumber)
+        assertTrue(contactWins.isKnownContact)
+    }
+
+    @Test
+    fun testBuildIdentity_contactNamedLikePlaceholder() {
+        // Uniform rejection (see isPlaceholderLabel): downstream
+        // surfaces carry only the resolved name, so a contact named
+        // "Unknown" cannot be exempted consistently. It falls
+        // through to the next precedence level, and the contact
+        // match itself is still reported.
+        val fellThrough = SipUriUtils.buildIdentity(
+            rawName = null,
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            resolvedContactName = "Unknown",
+            networkDisplayName = "Rahul Sharma"
+        )
+        assertEquals("Rahul Sharma", fellThrough.displayName)
+        assertTrue(fellThrough.isKnownContact)
+
+        val numberOnce = SipUriUtils.buildIdentity(
+            rawName = null,
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060",
+            resolvedContactName = "Unknown"
+        )
+        assertEquals("+91 97756 63225", numberOnce.displayName)
+        assertEquals("", numberOnce.displayNumber)
+        assertTrue(numberOnce.isKnownContact)
+    }
+
+    @Test
+    fun testBuildIdentity_anonymousUriNoDuplicateLine() {
+        // The findings' example: "Anonymous" over "anonymous" must
+        // not appear — neither line is a real name or number.
+        val id = SipUriUtils.buildIdentity(
+            rawName = "\"Anonymous\" <sip:anonymous@anonymous.invalid>",
+            rawNumberOrUri = "sip:anonymous@anonymous.invalid"
+        )
+        assertEquals("Unknown Caller", id.displayName)
+        assertEquals("", id.displayNumber)
+        assertFalse(id.isKnownContact)
+
+        // A real name with a withheld number keeps the name, with no
+        // placeholder secondary line.
+        val named = SipUriUtils.buildIdentity(
+            rawName = "Laltu",
+            rawNumberOrUri = "sip:anonymous@anonymous.invalid",
+            resolvedContactName = "Laltu"
+        )
+        assertEquals("Laltu", named.displayName)
+        assertEquals("", named.displayNumber)
+    }
+
+    @Test
+    fun testExtractNetworkDisplayName_placeholderIsNoName() {
+        val placeholderPai = "INVITE sip:100@10.22.254.2:5060 SIP/2.0\r\n" +
+            "P-Asserted-Identity: \"Anonymous\" <sip:anonymous@anonymous.invalid>\r\n"
+        assertNull(SipUriUtils.extractNetworkDisplayName(placeholderPai))
+
+        // Placeholder PAI does not block a real Remote-Party-ID name.
+        val paiPlusRpid = "INVITE sip:100@10.22.254.2:5060 SIP/2.0\r\n" +
+            "P-Asserted-Identity: \"Withheld\" <sip:919775663225@10.22.254.2:5060>\r\n" +
+            "Remote-Party-ID: \"Priya Nair\" <sip:919775663225@10.22.254.2:5060>;party=calling\r\n"
+        assertEquals("Priya Nair", SipUriUtils.extractNetworkDisplayName(paiPlusRpid))
+    }
+
+    @Test
+    fun testNotificationDisplay_placeholderName() {
+        // Placeholder name + real number: number once, no duplicate.
+        val withheld = SipUriUtils.notificationDisplay("Anonymous", "+91 97756 63225")
+        assertEquals("+91 97756 63225", withheld.title)
+        assertEquals("", withheld.number)
+
+        // Placeholder name + placeholder number: empty title, so the
+        // builder shows its generic "Incoming Call" fallback.
+        val noNumber = SipUriUtils.notificationDisplay("Anonymous", "anonymous")
+        assertEquals("", noNumber.title)
+        assertEquals("", noNumber.number)
+
+        // Real name + withheld number: name only, no placeholder line.
+        val named = SipUriUtils.notificationDisplay("Laltu", "anonymous")
+        assertEquals("Laltu", named.title)
+        assertEquals("", named.number)
+    }
+
+    @Test
+    fun testHistoryStoreName_contactNameFirst() {
+        // Session candidate (network/From name) vs saved contact:
+        // the saved name wins, matching buildIdentity precedence.
+        assertEquals(
+            "Laltu",
+            SipUriUtils.historyStoreName("Rahul Sharma", "+91 97756 63225", "Laltu")
+        )
+        // No contact: the real session candidate is still stored.
+        assertEquals(
+            "Rahul Sharma",
+            SipUriUtils.historyStoreName("Rahul Sharma", "+91 97756 63225", null)
+        )
+        // Unusable contact (URI / the number itself) falls through
+        // to the real candidate — never store a URI or the number
+        // as the name when a real name exists.
+        assertEquals(
+            "Rahul Sharma",
+            SipUriUtils.historyStoreName(
+                "Rahul Sharma", "+91 97756 63225", "<sip:919775663225@10.22.254.2:5060>"
+            )
+        )
+        assertEquals(
+            "Rahul Sharma",
+            SipUriUtils.historyStoreName("Rahul Sharma", "+91 97756 63225", "919775663225")
+        )
+    }
+
+    @Test
+    fun testHistoryStoreName_placeholderNeverStored() {
+        // Placeholder candidate + saved contact -> contact.
+        assertEquals(
+            "Laltu",
+            SipUriUtils.historyStoreName("Anonymous", "+91 97756 63225", "Laltu")
+        )
+        // Placeholder candidate, no contact -> formatted number.
+        assertEquals(
+            "+91 97756 63225",
+            SipUriUtils.historyStoreName("  unknown ", "+91 97756 63225", null)
+        )
+        // Placeholder contact + real candidate -> candidate.
+        assertEquals(
+            "Rahul Sharma",
+            SipUriUtils.historyStoreName("Rahul Sharma", "+91 97756 63225", "Unknown")
+        )
+        // Placeholder everywhere, no usable number -> "Unknown",
+        // never the placeholder and never a URI.
+        assertEquals(
+            "Unknown",
+            SipUriUtils.historyStoreName("Anonymous", "anonymous", null)
+        )
+        assertEquals(
+            "Unknown",
+            SipUriUtils.historyStoreName("<sip:anonymous@anonymous.invalid>", "", null)
+        )
+        // Genuinely blank input keeps the old blank fall-through.
+        assertEquals("", SipUriUtils.historyStoreName("", "", null))
+    }
+
+    @Test
+    fun testHistoryDisplay_placeholderRowsSanitised() {
+        // Old stored row: placeholder name -> number once.
+        val placeholderRow = SipUriUtils.historyDisplay("Anonymous", "+91 97756 63225", "")
+        assertEquals("+91 97756 63225", placeholderRow.name)
+        assertEquals("", placeholderRow.number)
+
+        // Placeholder name and number -> "Unknown", once.
+        val withheldRow = SipUriUtils.historyDisplay("Anonymous", "anonymous", "")
+        assertEquals("Unknown", withheldRow.name)
+        assertEquals("", withheldRow.number)
+
+        // Real name, withheld number: name only.
+        val namedRow = SipUriUtils.historyDisplay("Laltu", "anonymous", "")
+        assertEquals("Laltu", namedRow.name)
+        assertEquals("", namedRow.number)
+    }
+
+    @Test
+    fun testBuildIdentity_placeholderRederivationIsIdempotent() {
+        // The incoming/active screens re-derive identity from the
+        // session values; deriving twice must stay clean.
+        val first = SipUriUtils.buildIdentity(
+            rawName = "Anonymous",
+            rawNumberOrUri = "sip:919775663225@10.22.254.2:5060"
+        )
+        val second = SipUriUtils.buildIdentity(
+            rawName = first.displayName,
+            rawNumberOrUri = first.displayNumber.ifBlank { first.displayName }
+        )
+        assertEquals(first.displayName, second.displayName)
+        assertEquals(first.displayNumber, second.displayNumber)
+
+        val withheld = SipUriUtils.buildIdentity(
+            rawName = "Anonymous",
+            rawNumberOrUri = "sip:anonymous@anonymous.invalid"
+        )
+        val withheldAgain = SipUriUtils.buildIdentity(
+            rawName = withheld.displayName,
+            rawNumberOrUri = withheld.displayNumber.ifBlank { withheld.displayName }
+        )
+        assertEquals("Unknown Caller", withheldAgain.displayName)
+        assertEquals("", withheldAgain.displayNumber)
+    }
 }

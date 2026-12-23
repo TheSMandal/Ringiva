@@ -115,6 +115,9 @@ fun SipAccountsScreen(
                         AccountItemCard(
                             account = account,
                             onEdit = { onEditAccount(account) },
+                            onToggleEnabled = { enabled ->
+                                viewModel.setAccountEnabled(account, enabled)
+                            },
                             onSetDefault = { viewModel.setDefaultAccount(account) },
                             onTest = {
                                 showTestDialog = true
@@ -186,6 +189,7 @@ fun SipAccountsScreen(
 fun AccountItemCard(
     account: SipAccountEntity,
     onEdit: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
     onSetDefault: () -> Unit,
     onTest: () -> Unit,
     onDelete: () -> Unit,
@@ -238,7 +242,13 @@ fun AccountItemCard(
                     }
                 }
 
-                SipRegistrationBadge(status = account.status)
+                // A switched-off account always reads "Disabled",
+                // even if an old build left a stale status in the
+                // row (v1.1.27; the toggle also persists the status).
+                SipRegistrationBadge(
+                    status = if (account.isEnabled) account.status
+                        else "Disabled"
+                )
             }
 
             // Connection Details
@@ -256,7 +266,7 @@ fun AccountItemCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (account.lastError != null) {
+                if (account.isEnabled && account.lastError != null) {
                     Text(
                         text = "Last error: ${account.lastError}",
                         style = MaterialTheme.typography.bodySmall,
@@ -271,7 +281,6 @@ fun AccountItemCard(
             // Action Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -295,6 +304,21 @@ fun AccountItemCard(
                         }
                     }
                 }
+
+                Spacer(Modifier.weight(1f))
+
+                // Per-account ON/OFF (v1.1.27): the same Material
+                // Switch as the edit screen's "Stay registered",
+                // bound to the same isEnabled field. OFF unregisters
+                // at once (no incoming calls on this account); ON
+                // registers again. The account itself is kept.
+                Switch(
+                    checked = account.isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag(
+                        "account_enabled_switch_${account.id}"
+                    )
+                )
 
                 Row {
                     IconButton(onClick = onEdit) {

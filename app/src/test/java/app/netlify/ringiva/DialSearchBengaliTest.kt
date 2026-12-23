@@ -74,9 +74,12 @@ class DialSearchBengaliTest {
 
     @Test
     fun bengaliHighlightCoversMatchedLetters() {
-        // রুমি: র(0) ু(1) ম(2) ি(3) — "786" is রু ম.
+        // রুমি: র(0) ু(1) ম(2) ি(3) — "786" is রু ম, and the
+        // highlight expands over ম's matra ি so the grapheme মি
+        // is never split (v1.1.27; this expectation was 0..2
+        // before the grapheme fix).
         assertEquals(
-            listOf(0..2),
+            listOf(0..3),
             DialSearch.t9NameHighlight("রুমি", "786")
         )
         // খালেদ: খ(0) া(1) ল(2) ে(3) দ(4); খ → "kh" is two T9

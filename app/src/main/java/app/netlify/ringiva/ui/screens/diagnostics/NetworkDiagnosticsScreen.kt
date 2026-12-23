@@ -161,7 +161,9 @@ fun NetworkDiagnosticsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("SIP Registration", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val regStatus = activeAccount?.status
+                        val regStatus = activeAccount?.let {
+                            if (it.isEnabled) it.status else "Disabled"
+                        }
                         Text(
                             text = regStatus ?: "No account",
                             color = if (regStatus == "Registered") RingivaGreen

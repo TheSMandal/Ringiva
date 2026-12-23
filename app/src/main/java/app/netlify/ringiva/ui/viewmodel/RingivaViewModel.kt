@@ -14,6 +14,7 @@ import app.netlify.ringiva.audio.AudioRouteManager
 import app.netlify.ringiva.audio.RingtonePlayer
 import androidx.room.withTransaction
 import app.netlify.ringiva.data.AccountFormPolicy
+import app.netlify.ringiva.data.AccountTogglePolicy
 import app.netlify.ringiva.data.BlockedMatcher
 import app.netlify.ringiva.data.ContactsReconcile
 import app.netlify.ringiva.data.DialSearch
@@ -337,12 +338,15 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
 
         SipLogger.log("RingivaViewModel", "[UI-CALL-PERM] RECORD_AUDIO permission granted=$hasMic, activeAccount=${currentAcc?.accountName ?: "NONE"}")
 
-        // Audit M-40: never dial through a Stay-registered-OFF
-        // account and fail generically inside the engine.
+        // Audit M-40: never dial through a switched-off account
+        // and fail generically inside the engine. activeAccount
+        // prefers an enabled account, so a disabled one here means
+        // EVERY account is off (v1.1.27 list switch) — say exactly
+        // that and where to turn one back on.
         if (currentAcc != null && !currentAcc.isEnabled) {
             android.widget.Toast.makeText(
                 getApplication(),
-                "This account is not registered. Turn on Stay registered for it in Settings.",
+                "All SIP accounts are switched off. Turn one on in Settings → SIP Accounts.",
                 android.widget.Toast.LENGTH_LONG
             ).show()
             return
@@ -529,7 +533,15 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 // FIX (1.1.17): normalise before insert/update, so a divergent
                 // sipDomain/sipServer pair, an out-of-range port, or a stale
                 // outbound proxy can never be persisted again.
-                val acc = SipRegistrar.normalised(account)
+                val normalised = SipRegistrar.normalised(account)
+                // v1.1.27: a switched-off account's badge must read
+                // "Disabled" the moment it is saved. The form
+                // preserves the old row's status, so save-OFF used
+                // to keep showing a stale "Registered" forever.
+                val acc = if (normalised.isEnabled) normalised
+                    else normalised.copy(
+                        status = AccountTogglePolicy.STATUS_DISABLED
+                    )
                 // Audit M-40: clear-defaults + insert/update in ONE
                 // transaction — a crash between them used to leave
                 // zero or two defaults.
@@ -537,12 +549,19 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                     if (acc.isDefault) {
                         db.sipAccountDao().clearDefaultFlags()
                     }
-                    if (acc.id == 0L) {
+                    val savedId = if (acc.id == 0L) {
                         db.sipAccountDao().insertAccount(acc)
                     } else {
                         db.sipAccountDao().updateAccount(acc)
                         acc.id
                     }
+                    // Saving the default switched OFF promotes the
+                    // next enabled account, exactly like the list
+                    // switch (AccountTogglePolicy).
+                    if (!acc.isEnabled) {
+                        promoteNextEnabledIfDisabledDefault(savedId)
+                    }
+                    savedId
                 }
                 val saved = acc.copy(id = id)
                 if (saved.isEnabled) {
@@ -555,18 +574,23 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                         SipLogger.log("RingivaViewModel", "saveAccount: addAccount failed: ${t.message}", true)
                         false
                     }
-                    if (added) {
-                        // Honest badge until onRegState reports the outcome.
-                        try {
-                            db.sipAccountDao().updateRegistrationStatus(
-                                id = id,
-                                status = "Registering",
-                                error = "",
-                                code = 0,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        } catch (_: Throwable) {}
-                    }
+                    // Honest badge until onRegState reports the
+                    // outcome — including when registration could
+                    // not even start (never a stale old status).
+                    try {
+                        db.sipAccountDao().updateRegistrationStatus(
+                            id = id,
+                            status = if (added) {
+                                AccountTogglePolicy.STATUS_REGISTERING
+                            } else {
+                                "Registration Failed"
+                            },
+                            error = if (added) "" else
+                                "Could not start registration",
+                            code = 0,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    } catch (_: Throwable) {}
                 } else {
                     // "Stay registered" OFF: unregister the live delegate at
                     // once and do not re-add it.
@@ -576,6 +600,138 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                 SipLogger.log("RingivaViewModel", "saveAccount failed: ${t.message}", true)
             }
         }
+    }
+
+    /**
+     * Per-account ON/OFF switch on the account list (v1.1.27).
+     * Same isEnabled field as the edit screen's "Stay registered"
+     * switch, so the two can never disagree. Runs on IO:
+     * addAccount blocks up to 10 s on the PJSIP thread wait.
+     *
+     * Order matters: the DB flag + badge status are persisted in
+     * one transaction FIRST, then the engine registers/unregisters.
+     * A process death between the two is safe both ways — death
+     * ends any registration, and boot only loads enabled accounts —
+     * and any pending engine work that re-checks the DB (the
+     * NAT64 resurrection guard) sees the new flag immediately.
+     * Persistence is the Room column, so the choice survives
+     * process death and reboot exactly as saved.
+     */
+    fun setAccountEnabled(account: SipAccountEntity, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Re-read: the UI snapshot may be stale.
+                val current = db.sipAccountDao().getAccountById(account.id)
+                    ?: return@launch
+                if (current.isEnabled == enabled) return@launch
+                if (isAccountInLiveCall(current)) {
+                    // Never delete/recreate a delegate mid-call.
+                    // Nothing was changed, so the switch simply
+                    // stays where it was; say why honestly.
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            getApplication(),
+                            "Finish the current call before switching " +
+                                "this account ${if (enabled) "on" else "off"}.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return@launch
+                }
+                val updated = db.withTransaction {
+                    db.sipAccountDao().setEnabledAndStatus(
+                        id = current.id,
+                        enabled = enabled,
+                        status = AccountTogglePolicy.statusFor(enabled)
+                    )
+                    if (!enabled) {
+                        promoteNextEnabledIfDisabledDefault(current.id)
+                    }
+                    db.sipAccountDao().getAccountById(current.id)
+                } ?: current.copy(
+                    isEnabled = enabled,
+                    status = AccountTogglePolicy.statusFor(enabled)
+                )
+                if (enabled) {
+                    val added = try {
+                        sipEngine.addAccount(SipRegistrar.normalised(updated))
+                    } catch (t: Throwable) {
+                        SipLogger.log(
+                            "RingivaViewModel",
+                            "setAccountEnabled: addAccount failed: ${t.message}",
+                            true
+                        )
+                        false
+                    }
+                    if (!added) {
+                        try {
+                            db.sipAccountDao().updateRegistrationStatus(
+                                id = current.id,
+                                status = "Registration Failed",
+                                error = "Could not start registration",
+                                code = 0,
+                                timestamp = System.currentTimeMillis()
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                } else if (isAccountInLiveCall(current)) {
+                    // A call on this account started in the race
+                    // window after the guard above. The account is
+                    // already persisted OFF; unregister only once
+                    // the call ends instead of deleting the
+                    // delegate under it. If the user switches it
+                    // back ON meanwhile, the DB check stops this.
+                    while (isAccountInLiveCall(current)) {
+                        delay(1000L)
+                        val stillOff = db.sipAccountDao()
+                            .getAccountById(current.id)?.isEnabled == false
+                        if (!stillOff) return@launch
+                    }
+                    try { sipEngine.removeAccount(current.id) }
+                    catch (_: Throwable) {}
+                } else {
+                    // Immediate unregister: no incoming calls on a
+                    // switched-off account from this moment.
+                    try { sipEngine.removeAccount(current.id) }
+                    catch (_: Throwable) {}
+                }
+            } catch (t: Throwable) {
+                SipLogger.log(
+                    "RingivaViewModel",
+                    "setAccountEnabled failed: ${t.message}", true
+                )
+            }
+        }
+    }
+
+    /** Live/ringing call guard for the account toggle. Sessions
+     *  carry only the account name, so matching is by name (see
+     *  AccountTogglePolicy — refusing is the safe side). */
+    private fun isAccountInLiveCall(account: SipAccountEntity): Boolean =
+        AccountTogglePolicy.isBlockedByCall(
+            accountName = account.accountName,
+            activeCallAccountName = sipEngine.activeCall.value?.accountName,
+            incomingCallAccountName = sipEngine.incomingCall.value?.accountName
+        )
+
+    /**
+     * Inside a transaction: when [disabledId] is the default and
+     * switched off, promote the next enabled account to default
+     * (mirrors delete promotion). No enabled account left = the
+     * disabled account keeps the flag; dialling then toasts that
+     * every account is off.
+     */
+    private suspend fun promoteNextEnabledIfDisabledDefault(disabledId: Long) {
+        val accounts = db.sipAccountDao().getAllAccountsList()
+        val promoteId = AccountTogglePolicy.promotionIdOnDisable(
+            accounts = accounts.map {
+                AccountTogglePolicy.AccountState(it.id, it.isDefault, it.isEnabled)
+            },
+            disablingId = disabledId
+        ) ?: return
+        val next = accounts.firstOrNull { it.id == promoteId } ?: return
+        db.sipAccountDao().clearDefaultFlags()
+        db.sipAccountDao().updateAccount(next.copy(isDefault = true))
     }
 
     fun deleteAccount(account: SipAccountEntity) {
@@ -624,11 +780,29 @@ class RingivaViewModel(application: Application) : AndroidViewModel(application)
                     db.sipAccountDao().setDefaultAndEnable(account.id)
                     db.sipAccountDao().getAccountById(account.id)
                 } ?: account.copy(isDefault = true, isEnabled = true)
-                try {
+                val added = try {
                     sipEngine.addAccount(SipRegistrar.normalised(updated))
                 } catch (t: Throwable) {
                     SipLogger.log("RingivaViewModel", "setDefaultAccount: addAccount failed: ${t.message}", true)
+                    false
                 }
+                // v1.1.27: Set Default re-enables a switched-off
+                // account — its badge must not keep reading
+                // "Disabled" while it registers.
+                try {
+                    db.sipAccountDao().updateRegistrationStatus(
+                        id = account.id,
+                        status = if (added) {
+                            AccountTogglePolicy.STATUS_REGISTERING
+                        } else {
+                            "Registration Failed"
+                        },
+                        error = if (added) "" else
+                            "Could not start registration",
+                        code = 0,
+                        timestamp = System.currentTimeMillis()
+                    )
+                } catch (_: Throwable) {}
             } catch (t: Throwable) {
                 SipLogger.log("RingivaViewModel", "setDefaultAccount failed: ${t.message}", true)
             }

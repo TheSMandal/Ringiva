@@ -30,6 +30,18 @@ object DialSearch {
     /** Max rows shown in the live list above the keypad. */
     const val MAX_RESULTS = 8
 
+    /**
+     * Max history rows kept in the live-search index (v1.1.27).
+     * History retention itself is unbounded by recorded choice
+     * (nothing is auto-deleted), but indexing every row ever
+     * recorded made each rebuild — one per new call — grow without
+     * bound. The index keeps the most recent rows (the DAO flow
+     * arrives timestamp DESC, and the list shows at most
+     * [MAX_RESULTS]); older calls remain in Recents, they simply
+     * stop appearing in dial-pad live search.
+     */
+    const val MAX_HISTORY_ENTRIES = 2000
+
     /** One live-search hit: everything the row needs to render + dial. */
     data class Result(
         /** Main line: saved name, or the formatted number when unsaved. */
@@ -100,7 +112,14 @@ object DialSearch {
      *    ড+় = ড়, ঢ+় = ঢ়, য+় = য় (nukta rewrites the previous
      *    letter), ে+া = ো ("o"), ে+ৗ = ৌ ("ou").
      *  - Bengali digits ০-৯ emit their ASCII digit, so a name like
-     *    "রুমি ২" carries a real 2 in its T9 sequence.
+     *    "রুমি ২" carries a real 2 in its T9 sequence — including
+     *    ০/১, which are matchable even though keypad keys 0/1
+     *    carry no letters (v1.1.27; a Latin name's sequence never
+     *    contains 0/1, so ASCII matching is unchanged).
+     *  - A ZWJ (U+200D) is transparent: the য-ফলা spelling
+     *    দ + ্ + ZWJ + য transliterates exactly like দ্য
+     *    (v1.1.27). ZWNJ is not transparent — it explicitly breaks
+     *    the conjunct, so the following য stays a full "j".
      */
     private val BENGALI_TO_LATIN: Map<Char, String> = mapOf(
         // Signs: ঁ ং ঃ
@@ -159,6 +178,10 @@ object DialSearch {
         }
         var prev: Char? = null
         name.forEachIndexed { index, ch ->
+            // ZWJ joins without changing the letters: skip it
+            // WITHOUT updating prev, so ্ + ZWJ + য still sees the
+            // virama before য and emits য-ফলা "y" (v1.1.27).
+            if (ch == '\u200D') return@forEachIndexed
             when {
                 ch == BENGALI_VIRAMA -> Unit // joins conjunct, no letter
                 ch == BENGALI_NUKTA -> {
@@ -277,15 +300,78 @@ object DialSearch {
         return ranges
     }
 
+    /**
+     * Expand highlight ranges so they never split a grapheme
+     * (v1.1.27): a matched Bengali consonant highlights together
+     * with its matra (ম in রুমি highlights মি, not ম alone), a
+     * matched matra highlights its base consonant too, and a
+     * conjunct (consonant + virama + consonant, incl. য-ফলা)
+     * highlights as one cluster. ASCII names carry no combining
+     * marks, so their ranges are unchanged.
+     */
+    fun expandToGraphemes(name: String, ranges: List<IntRange>): List<IntRange> {
+        if (ranges.isEmpty() || name.isEmpty()) return ranges
+        fun isCombining(ch: Char): Boolean {
+            val type = Character.getType(ch)
+            return type == Character.NON_SPACING_MARK.toInt() ||
+                type == Character.COMBINING_SPACING_MARK.toInt() ||
+                type == Character.ENCLOSING_MARK.toInt()
+        }
+        val expanded = ranges.map { range ->
+            var start = range.first.coerceIn(name.indices)
+            var end = range.last.coerceIn(name.indices)
+            // Backwards: a range starting on a combining mark, or
+            // on the second half of a conjunct, takes the whole
+            // cluster with it.
+            while (start > 0 &&
+                (isCombining(name[start]) ||
+                    name[start - 1] == BENGALI_VIRAMA ||
+                    name[start - 1] == '\u200D')
+            ) {
+                start--
+            }
+            // Forwards: following combining marks (matra, nukta,
+            // ং/ঁ/ঃ), a virama's conjunct consonant, and ZWJ joins
+            // belong to the same cluster.
+            while (end + 1 < name.length &&
+                (isCombining(name[end + 1]) ||
+                    name[end] == BENGALI_VIRAMA ||
+                    name[end] == '\u200D' ||
+                    name[end + 1] == '\u200D')
+            ) {
+                end++
+            }
+            start..end
+        }.sortedBy { it.first }
+        // Merge ranges the expansion made overlap or touch.
+        val merged = mutableListOf<IntRange>()
+        for (range in expanded) {
+            val last = merged.lastOrNull()
+            if (last != null && range.first <= last.last + 1) {
+                if (range.last > last.last) {
+                    merged[merged.lastIndex] = last.first..range.last
+                }
+            } else {
+                merged.add(range)
+            }
+        }
+        return merged
+    }
+
     /** T9 highlight ranges over [name] for [queryDigits], or empty.
-     *  0 and 1 carry no letters, so a query containing them can never
-     *  match a name — only the number match applies then. */
+     *  Keys 0/1 carry no letters, but a Bengali digit ০/১ in the
+     *  name emits a real 0/1 into its sequence, so those queries
+     *  can match such names (v1.1.27); Latin names never contain
+     *  0/1 in their sequence, so nothing changes for them. */
     fun t9NameHighlight(name: String, queryDigits: String): List<IntRange> {
-        if (queryDigits.isEmpty() || queryDigits.any { it !in '2'..'9' }) return emptyList()
+        if (queryDigits.isEmpty()) return emptyList()
         val (nameDigits, indexes) = t9DigitsOfName(name)
         val start = nameDigits.indexOf(queryDigits)
         if (start < 0) return emptyList()
-        return groupContiguous(indexes.subList(start, start + queryDigits.length))
+        return expandToGraphemes(
+            name,
+            groupContiguous(indexes.subList(start, start + queryDigits.length))
+        )
     }
 
     /**
@@ -328,6 +414,12 @@ object DialSearch {
             val contact: ContactEntity,
             val numbers: List<NumberEntry>,
             val isRealName: Boolean,
+            /** Trimmed name exactly as displayed; T9 indexes are
+             *  computed over THIS string, so highlights land on the
+             *  displayed letters (v1.1.27 — they used to be computed
+             *  over the untrimmed stored name and shifted by any
+             *  leading spaces). */
+            val displayName: String,
             val t9Digits: String,
             val t9Indexes: List<Int>
         )
@@ -363,15 +455,21 @@ object DialSearch {
                 )
             }
             val firstFormatted = numbers.firstOrNull()?.formatted ?: ""
-            val isRealName = contact.name.isNotBlank() &&
-                !SipUriUtils.looksLikeSipUri(contact.name) &&
-                !SipUriUtils.samePhoneNumber(contact.name, firstFormatted)
+            val displayName = contact.name.trim()
+            val isRealName = displayName.isNotBlank() &&
+                !SipUriUtils.looksLikeSipUri(displayName) &&
+                !SipUriUtils.samePhoneNumber(displayName, firstFormatted)
             val (t9Digits, t9Indexes) =
-                if (isRealName) t9DigitsOfName(contact.name) else "" to emptyList()
-            ContactEntry(contact, numbers, isRealName, t9Digits, t9Indexes)
+                if (isRealName) t9DigitsOfName(displayName) else "" to emptyList()
+            ContactEntry(
+                contact, numbers, isRealName, displayName, t9Digits, t9Indexes
+            )
         }
 
-        private val historyEntries: List<HistoryEntry> = history.map { record ->
+        // Bounded index (v1.1.27): most recent rows only — see
+        // MAX_HISTORY_ENTRIES. History itself is never deleted.
+        private val historyEntries: List<HistoryEntry> =
+            history.take(MAX_HISTORY_ENTRIES).map { record ->
             val rawNumber = record.callerNumber.ifBlank { record.sipUri }
             val user = SipUriUtils.extractUserOrNumber(rawNumber)
             // Dial the user/number part, never a raw SIP URI
@@ -418,25 +516,29 @@ object DialSearch {
                 if (digits.length >= 10) digits.takeLast(10) else digits
 
             fun t9Highlight(
+                displayName: String,
                 t9Digits: String,
                 t9Indexes: List<Int>
             ): List<IntRange> {
-                if (hasSymbols || queryDigits.isEmpty() ||
-                    queryDigits.any { it !in '2'..'9' }
-                ) {
+                // No 0/1 rejection (v1.1.27): Bengali ০/১ in a
+                // name emit real 0/1 digits and must be matchable;
+                // Latin sequences never contain them.
+                if (hasSymbols || queryDigits.isEmpty()) {
                     return emptyList()
                 }
                 val start = t9Digits.indexOf(queryDigits)
                 if (start < 0) return emptyList()
-                return groupContiguous(
-                    t9Indexes.subList(start, start + queryDigits.length)
+                return expandToGraphemes(
+                    displayName,
+                    groupContiguous(
+                        t9Indexes.subList(start, start + queryDigits.length)
+                    )
                 )
             }
 
             // --- Saved contacts first ---
             for (entry in contactEntries) {
                 if (results.size >= limit) break
-                val contact = entry.contact
                 for (number in entry.numbers) {
                     if (number.digits.isEmpty() && number.symbols.isEmpty()) continue
                     val digitRange = if (hasSymbols) {
@@ -445,7 +547,7 @@ object DialSearch {
                         findDigitRange(number.digits, queryDigits)
                     }
                     val nameHighlight = if (entry.isRealName) {
-                        t9Highlight(entry.t9Digits, entry.t9Indexes)
+                        t9Highlight(entry.displayName, entry.t9Digits, entry.t9Indexes)
                     } else {
                         emptyList()
                     }
@@ -453,7 +555,7 @@ object DialSearch {
                     val key = digitKey(number.digits)
                     if (key in shown) continue
                     val displayName =
-                        if (entry.isRealName) contact.name.trim() else number.formatted
+                        if (entry.isRealName) entry.displayName else number.formatted
                     shown[key] = if (entry.isRealName) displayName else ""
                     val displayNumber =
                         if (entry.isRealName) number.formatted else ""
@@ -474,7 +576,7 @@ object DialSearch {
                             displayNumber = displayNumber,
                             numberHighlight = numberHighlight,
                             dialNumber = number.number,
-                            callName = if (entry.isRealName) contact.name.trim() else "",
+                            callName = if (entry.isRealName) entry.displayName else "",
                             isContact = true,
                             timestamp = 0L,
                             callType = null,
@@ -508,7 +610,7 @@ object DialSearch {
                     findDigitRange(entry.digits, queryDigits)
                 }
                 val nameHighlight = if (entry.isRealName) {
-                    t9Highlight(entry.t9Digits, entry.t9Indexes)
+                    t9Highlight(entry.display.name, entry.t9Digits, entry.t9Indexes)
                 } else {
                     emptyList()
                 }

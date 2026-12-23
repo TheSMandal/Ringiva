@@ -172,6 +172,149 @@ object SipEngine {
         } catch (_: Throwable) {}
     }
 
+    /** True while any call is live, ringing, or still tearing down
+     *  natively (callMap entry present). Account delegate
+     *  delete+recreate must never run in this state (v1.1.27,
+     *  audit finding 5): the delete is the disconnect /
+     *  native use-after-delete class, and try/catch cannot stop a
+     *  native crash. */
+    private fun hasLiveCall(): Boolean =
+        _activeCall.value != null || _incomingCall.value != null ||
+            callMap.isNotEmpty()
+
+    private fun generationOf(accountId: Long): Int =
+        accountGeneration[accountId] ?: 0
+
+    /**
+     * The account row a pending recreate may re-add, or null when
+     * it must not: deleted from the DB, disabled ("Stay
+     * registered" OFF), or no longer loaded in the engine.
+     * Re-read from the DB so a delete/disable that happened while
+     * the recreate was delayed cannot be resurrected by the
+     * captured config (v1.1.27, audit finding 6). A DB read
+     * failure falls back to the in-memory config, which
+     * removeAccount clears synchronously.
+     */
+    private suspend fun freshEnabledAccount(
+        accountId: Long,
+        captured: SipAccountEntity?
+    ): SipAccountEntity? {
+        if (captured != null && !captured.isEnabled) return null
+        if (accountId > 0 && ::appContext.isInitialized) {
+            try {
+                val row = RingivaDatabase.getInstance(appContext)
+                    .sipAccountDao().getAccountById(accountId)
+                return row?.takeIf { it.isEnabled }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Fall through to the in-memory check below.
+            }
+        }
+        return accountConfigs[accountId]?.takeIf { it.isEnabled }
+    }
+
+    /**
+     * Schedule one guarded account recreate (NAT64 upgrade,
+     * NAT64 revert, or SRV/caller-ID route fallback). Every path
+     * re-checks, after the delay and again after any blocking
+     * DNS work: generation (not removed since scheduling), no
+     * live call, account still exists and is enabled. If a call
+     * is live the pending flag for the reason stays set and
+     * schedulePendingNat64Upgrades resumes it when the call ends.
+     * The final delete+create is additionally re-checked on the
+     * PJSIP thread itself (guardLiveCall in addAccountInternal),
+     * closing the race where a call starts between the IO check
+     * and the native delete. Exception-safe: nothing escapes the
+     * coroutine (audit finding 10).
+     */
+    private fun scheduleGuardedRecreate(
+        accountId: Long,
+        reason: RecreateReason,
+        delayMs: Long = 1500L,
+        stillWanted: () -> Boolean = { true },
+        prepare: (SipAccountEntity) -> Unit = {}
+    ) {
+        val generation = generationOf(accountId)
+        pendingRecreateJobs.remove(accountId)?.cancel()
+        val job = engineScope.launch {
+            try {
+                // Let the current REGISTER transaction settle first.
+                delay(delayMs)
+                if (generationOf(accountId) != generation) return@launch
+                if (!stillWanted()) return@launch
+                if (hasLiveCall()) {
+                    SipLogger.log(
+                        TAG,
+                        "Deferring $reason recreate for $accountId until call ends",
+                        false
+                    )
+                    return@launch
+                }
+                val captured = accountConfigs[accountId]
+                val cfg = freshEnabledAccount(accountId, captured)
+                if (cfg == null) {
+                    SipLogger.log(
+                        TAG,
+                        "$reason recreate for $accountId dropped: account " +
+                            "deleted or disabled",
+                        false
+                    )
+                    clearPendingRecreate(accountId, reason)
+                    return@launch
+                }
+                prepare(cfg)
+                // Re-check everything after blocking DNS work.
+                if (generationOf(accountId) != generation) return@launch
+                if (!stillWanted()) return@launch
+                if (hasLiveCall()) {
+                    SipLogger.log(
+                        TAG,
+                        "Deferring $reason recreate for $accountId: call " +
+                            "started during preparation",
+                        false
+                    )
+                    return@launch
+                }
+                val fresh = freshEnabledAccount(accountId, cfg) ?: run {
+                    clearPendingRecreate(accountId, reason)
+                    return@launch
+                }
+                if (generationOf(accountId) != generation) return@launch
+                addAccountInternal(
+                    fresh,
+                    guardLiveCall = true,
+                    expectedGeneration = generation
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                SipLogger.log(
+                    TAG,
+                    "$reason recreate failed for $accountId: ${e.message}",
+                    true
+                )
+            } finally {
+                // Only clear our own registration; a newer job for
+                // the same account must not be deregistered.
+                if (pendingRecreateJobs[accountId] === coroutineContext[Job]) {
+                    pendingRecreateJobs.remove(accountId)
+                    pendingRecreateReasons.remove(accountId)
+                }
+            }
+        }
+        pendingRecreateJobs[accountId] = job
+        pendingRecreateReasons[accountId] = reason
+    }
+
+    private fun clearPendingRecreate(accountId: Long, reason: RecreateReason) {
+        when (reason) {
+            RecreateReason.NAT64_UPGRADE -> accountForceNat64Ipv6.remove(accountId)
+            RecreateReason.NAT64_REVERT -> accountNat64RevertPending.remove(accountId)
+            RecreateReason.ROUTE_FALLBACK -> accountRouteFallbackPending.remove(accountId)
+        }
+    }
+
     /** Called by SipAccountDelegate.onRegState after setAccountStatus. */
     internal fun recordRegEvent(accountId: Long, status: String, code: Int) {
         val epoch = regEpoch[accountId] ?: 0
@@ -181,34 +324,84 @@ object SipEngine {
         if (processBoundToNetwork && status != "Registering") {
             releaseProcessNetworkBinding(boundNetworkGeneration.get())
         }
-        // v1.1.26: retry bookkeeping for SRV target walk / Dual
-        // family alternation, and NAT64 forced-IPv6 failure revert.
         when {
-            status == "Registered" -> regRetryAttempt.remove(accountId)
-            code in 400..699 || code == 0 && status == "Registration Failed" -> {
-                regRetryAttempt[accountId] = (regRetryAttempt[accountId] ?: 0) + 1
+            status == "Registered" -> {
+                regRetryAttempt.remove(accountId)
+                accountRouteFallbackPending.remove(accountId)
+                accountNat64RevertPending.remove(accountId)
+                // A pending fallback/revert is moot once registered;
+                // a pending NAT64 upgrade is not (it is triggered
+                // by this very response's rewrite detection).
+                val reason = pendingRecreateReasons[accountId]
+                if (reason == RecreateReason.ROUTE_FALLBACK ||
+                    reason == RecreateReason.NAT64_REVERT
+                ) {
+                    pendingRecreateJobs.remove(accountId)?.cancel()
+                    pendingRecreateReasons.remove(accountId)
+                }
+                // A deferred NAT64 upgrade whose job was superseded
+                // by a fallback/revert job resumes here instead of
+                // waiting for a call that may never happen.
+                if (accountId in accountForceNat64Ipv6 &&
+                    accountUsingIpv6[accountId] != true &&
+                    accountConfigs[accountId]?.isEnabled == true &&
+                    !hasLiveCall()
+                ) {
+                    triggerNat64UpgradeAsync(accountId)
+                }
+            }
+            Nat64Policy.isRouteAdvancingRegistrationFailure(status, code) -> {
+                // Stray event for a deleted/disabled account: never
+                // resurrect bookkeeping (or the account) from it.
+                if (!accountConfigs.containsKey(accountId)) return
+                // v1.1.27 (audit finding 4): timeouts (code 0 /
+                // "Unregistered", 408) now actually advance the
+                // counter and revert a forced-IPv6 NAT64 upgrade;
+                // the old status == "Registration Failed" check
+                // was unreachable. Auth failures never advance.
+                val newRetry = (regRetryAttempt[accountId] ?: 0) + 1
+                regRetryAttempt[accountId] = newRetry
                 if (accountUsingIpv6[accountId] == true &&
                     accountForceNat64Ipv6.remove(accountId)
                 ) {
                     SipLogger.log(
                         TAG,
-                        "NAT64 forced IPv6 registration failed for $accountId; " +
-                            "reverting to IPv4 CLAT for this network",
+                        "NAT64 forced IPv6 registration failed for $accountId " +
+                            "($status/$code); reverting to IPv4 CLAT for this network",
                         true
                     )
-                    accountConfigs[accountId]?.let { cfg ->
-                        engineScope.launch {
-                            try {
-                                addAccount(cfg)
-                            } catch (e: Throwable) {
-                                SipLogger.log(
-                                    TAG,
-                                    "NAT64 revert re-add failed for $accountId: ${e.message}",
-                                    true
-                                )
-                            }
-                        }
-                    }
+                    accountNat64RevertPending.add(accountId)
+                    scheduleGuardedRecreate(
+                        accountId,
+                        RecreateReason.NAT64_REVERT,
+                        stillWanted = { accountId in accountNat64RevertPending }
+                    )
+                    return
+                }
+                // v1.1.27 (audit finding 1): walk to the next route
+                // (next SRV target, then direct host:port, then
+                // direct without caller-ID headers) instead of
+                // leaving PJSIP retrying the same pinned route.
+                val route = accountRouteInfo[accountId]
+                if (route != null && Nat64Policy.shouldScheduleRouteFallback(
+                        newRetryAttempt = newRetry,
+                        srvTargetCount = route.srvTargetCount,
+                        callerIdHeadersSent = route.callerIdHeadersSent,
+                        dualFamilyFlipAvailable = route.dualFamilyFlipAvailable
+                    )
+                ) {
+                    SipLogger.log(
+                        TAG,
+                        "Registration failed for $accountId ($status/$code); " +
+                            "walking to next route (attempt $newRetry)",
+                        true
+                    )
+                    accountRouteFallbackPending.add(accountId)
+                    scheduleGuardedRecreate(
+                        accountId,
+                        RecreateReason.ROUTE_FALLBACK,
+                        stillWanted = { accountId in accountRouteFallbackPending }
+                    )
                 }
             }
         }
@@ -219,11 +412,13 @@ object SipEngine {
      * (v1.1.26, DialDuo 1cfa1dcf adapted): upgrade the account to a
      * native IPv6 NAT64 transport + media, once per network. If a
      * call is live the upgrade is deferred until it ends (the force
-     * flag stays set and addAccount picks it up on next recreate;
-     * endCall path re-checks via schedulePendingNat64Upgrades).
+     * flag stays set; schedulePendingNat64Upgrades resumes it from
+     * the call-disconnect path).
      */
     internal fun onNat64RewriteDetected(accountId: Long, rawMessage: String) {
         if (accountUsingIpv6[accountId] == true) return
+        val cfg = accountConfigs[accountId] ?: return
+        if (!cfg.isEnabled) return
         val matched = Nat64Policy.detectNat64Ipv6Rewrite(
             rawMessage, accountNat64Prefix[accountId]
         ) ?: return
@@ -235,7 +430,7 @@ object SipEngine {
                 "while on IPv4 — upgrading to native IPv6 NAT64 transport + media",
             false
         )
-        if (_activeCall.value == null && _incomingCall.value == null) {
+        if (!hasLiveCall()) {
             triggerNat64UpgradeAsync(accountId)
         } else {
             SipLogger.log(
@@ -247,74 +442,180 @@ object SipEngine {
     }
 
     private fun triggerNat64UpgradeAsync(accountId: Long) {
-        engineScope.launch {
-            // Let the current REGISTER transaction settle first.
-            delay(1500L)
-            if (accountId !in accountForceNat64Ipv6) return@launch
-            if (accountUsingIpv6[accountId] == true) return@launch
-            if (_activeCall.value != null || _incomingCall.value != null) return@launch
-            val cfg = accountConfigs[accountId] ?: return@launch
-            // Fresh family data is required for NAT64 synthesis.
-            val host = SipRegistrar.resolveRegistrarHost(cfg)
-            SipDnsResolver.invalidateForRetry(host, cfg.transport)
-            SipDnsResolver.resolveAndCacheFamily(host)
-            if (cfg.dnsSrv) {
+        scheduleGuardedRecreate(
+            accountId,
+            RecreateReason.NAT64_UPGRADE,
+            stillWanted = {
+                accountId in accountForceNat64Ipv6 &&
+                    accountUsingIpv6[accountId] != true
+            },
+            prepare = { cfg ->
+                // Fresh family data is required for NAT64 synthesis.
+                // One DNS pass only: resolveAndCacheSrv also caches
+                // the domain family (the old code resolved both).
+                val host = SipRegistrar.resolveRegistrarHost(cfg)
+                SipDnsResolver.invalidateForRetry(host, cfg.transport)
                 val cm = try {
                     appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
                         as? ConnectivityManager
                 } catch (_: Throwable) {
                     null
                 }
-                SipDnsResolver.resolveAndCacheSrv(host, cfg.transport, cm, cm?.activeNetwork)
+                val net = try { cm?.activeNetwork } catch (_: Throwable) { null }
+                val writtenPort = SipRegistrar.registrarPort(cfg)
+                val defaultPort = if (cfg.transport.uppercase() == "TLS") 5061 else 5060
+                val srvApplicable = cfg.dnsSrv &&
+                    SipRegistrar.proxyUri(cfg) == null &&
+                    (writtenPort == 5060 || writtenPort == defaultPort) &&
+                    !Nat64Policy.isIpAddressLiteral(host)
+                if (srvApplicable) {
+                    SipDnsResolver.resolveAndCacheSrv(host, cfg.transport, cm, net)
+                } else {
+                    SipDnsResolver.resolveAndCacheFamily(host, net)
+                }
             }
-            try {
-                addAccount(cfg)
-            } catch (e: Throwable) {
-                SipLogger.log(TAG, "NAT64 IPv6 upgrade failed for $accountId: ${e.message}", true)
-            }
-        }
+        )
     }
 
-    /** Run deferred NAT64 upgrades after a call ends. */
+    /**
+     * Run deferred recreates (NAT64 upgrades, NAT64 reverts and
+     * route fallbacks) after a call ends. Safe to call while a
+     * call is still tearing down: each job re-checks hasLiveCall
+     * after its delay and again on the PJSIP thread, and the
+     * pending flag survives a deferral.
+     */
     internal fun schedulePendingNat64Upgrades() {
-        val pending = accountForceNat64Ipv6.filter { accId ->
-            accountUsingIpv6[accId] != true && accountConfigs.containsKey(accId)
-        }
-        pending.forEach { accId ->
-            SipLogger.log(TAG, "Running deferred NAT64 IPv6 upgrade for $accId", false)
-            triggerNat64UpgradeAsync(accId)
-        }
+        accountForceNat64Ipv6
+            .filter { accId ->
+                accountUsingIpv6[accId] != true &&
+                    accountConfigs[accId]?.isEnabled == true
+            }
+            .forEach { accId ->
+                SipLogger.log(TAG, "Running deferred NAT64 IPv6 upgrade for $accId", false)
+                triggerNat64UpgradeAsync(accId)
+            }
+        accountNat64RevertPending
+            .filter { accId -> accountConfigs[accId]?.isEnabled == true }
+            .forEach { accId ->
+                scheduleGuardedRecreate(
+                    accId,
+                    RecreateReason.NAT64_REVERT,
+                    stillWanted = { accId in accountNat64RevertPending }
+                )
+            }
+        accountRouteFallbackPending
+            .filter { accId -> accountConfigs[accId]?.isEnabled == true }
+            .forEach { accId ->
+                scheduleGuardedRecreate(
+                    accId,
+                    RecreateReason.ROUTE_FALLBACK,
+                    stillWanted = { accId in accountRouteFallbackPending }
+                )
+            }
     }
 
-    // ---- Endpoint STUN opt-in cache (M-18) ----
+    // ---- Endpoint STUN opt-in cache (M-18, hardened v1.1.27) ----
     // Own prefs file: read synchronously at engine init before any
-    // DB load, written when an ICE account is added/removed.
+    // DB load, written when an ICE account is added/removed. The
+    // cache is per-account (audit finding 7): one account can no
+    // longer clobber another's opt-in, removing an account removes
+    // its entry, and only validated server values are ever handed
+    // to libInit.
+    private val iceStunLock = Any()
+
     private fun iceStunPrefs() = appContext.getSharedPreferences(
         "ringiva_engine_nat", Context.MODE_PRIVATE
     )
 
-    private fun cachedIceStunServer(): String? = try {
-        if (!::appContext.isInitialized) {
-            null
-        } else {
-            iceStunPrefs().getString("ice_stun_server", null)
-                ?.trim()?.takeIf { it.isNotBlank() }
-        }
-    } catch (_: Throwable) {
-        null
+    private fun readIceStunByAccount(): MutableMap<Long, String> {
+        val out = mutableMapOf<Long, String>()
+        try {
+            if (!::appContext.isInitialized) return out
+            val entries = iceStunPrefs()
+                .getStringSet("ice_stun_by_account", emptySet()).orEmpty()
+            for (entry in entries) {
+                val id = entry.substringBefore('\t').toLongOrNull() ?: continue
+                val server = entry.substringAfter('\t', "").trim()
+                if (server.isNotEmpty()) out[id] = server
+            }
+        } catch (_: Throwable) {}
+        return out
     }
 
-    private fun cacheIceStunServer(server: String?) {
+    private fun writeIceStunByAccount(byAccount: Map<Long, String>) {
         try {
             if (!::appContext.isInitialized) return
-            val editor = iceStunPrefs().edit()
-            if (server.isNullOrBlank()) {
-                editor.remove("ice_stun_server")
-            } else {
-                editor.putString("ice_stun_server", server.trim())
-            }
-            editor.apply()
+            val entries = byAccount.entries
+                .filter { Nat64Policy.isValidStunServer(it.value) }
+                .map { "${it.key}\t${it.value.trim()}" }
+                .toSet()
+            iceStunPrefs().edit()
+                .putStringSet("ice_stun_by_account", entries)
+                // The legacy single-value key is superseded; never
+                // leave an unowned value behind to stall a start.
+                .remove("ice_stun_server")
+                .apply()
         } catch (_: Throwable) {}
+    }
+
+    /**
+     * Validated endpoint STUN servers for libInit. A legacy
+     * single-value cache (pre-v1.1.27, owner unknown) is honoured
+     * only when valid, and is reconciled against the real
+     * accounts as soon as they load (loadAndRegisterDatabaseAccounts)
+     * so a deleted ICE account stalls at most that one start and
+     * never again. An invalid cached value is dropped, never
+     * handed to PJSIP.
+     */
+    private fun cachedIceStunServers(): List<String> = try {
+        if (!::appContext.isInitialized) {
+            emptyList()
+        } else {
+            val byAccount = synchronized(iceStunLock) { readIceStunByAccount() }
+            if (byAccount.isNotEmpty()) {
+                Nat64Policy.selectEndpointStunServers(byAccount)
+            } else {
+                val legacy = iceStunPrefs().getString("ice_stun_server", null)
+                    ?.trim()?.takeIf { it.isNotBlank() }
+                when {
+                    legacy == null -> emptyList()
+                    Nat64Policy.isValidStunServer(legacy) -> listOf(legacy)
+                    else -> {
+                        SipLogger.log(
+                            TAG,
+                            "Dropping invalid cached ICE STUN server value",
+                            true
+                        )
+                        synchronized(iceStunLock) { writeIceStunByAccount(emptyMap()) }
+                        emptyList()
+                    }
+                }
+            }
+        }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    private fun updateIceStunCacheForAccount(accountId: Long, server: String?) {
+        synchronized(iceStunLock) {
+            val byAccount = readIceStunByAccount()
+            if (server != null && Nat64Policy.isValidStunServer(server)) {
+                byAccount[accountId] = server.trim()
+            } else {
+                byAccount.remove(accountId)
+            }
+            writeIceStunByAccount(byAccount)
+        }
+    }
+
+    /** Rebuild the cache from the real enabled accounts (DB truth). */
+    private fun reconcileIceStunCache(accounts: List<SipAccountEntity>) {
+        synchronized(iceStunLock) {
+            val byAccount = accounts
+                .filter { it.isEnabled && it.iceEnabled }
+                .associate { it.id to it.stunServer.trim() }
+            writeIceStunByAccount(byAccount)
+        }
     }
 
     internal fun currentRegEpoch(accountId: Long): Int = regEpoch[accountId] ?: 0
@@ -350,7 +651,39 @@ object SipEngine {
      *  Dual-stack family alternation). Reset on success. */
     private val regRetryAttempt = ConcurrentHashMap<Long, Int>()
 
-    private val engineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    /** Route the live delegate was created with, for the
+     *  failure-driven route walk (v1.1.27, audit finding 1). */
+    private data class AccountRouteInfo(
+        val srvTargetCount: Int,
+        val callerIdHeadersSent: Boolean,
+        val dualFamilyFlipAvailable: Boolean
+    )
+    private val accountRouteInfo = ConcurrentHashMap<Long, AccountRouteInfo>()
+
+    private enum class RecreateReason { NAT64_UPGRADE, NAT64_REVERT, ROUTE_FALLBACK }
+
+    /** Deferred recreates waiting for a call to end / next attempt. */
+    private val accountNat64RevertPending =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val accountRouteFallbackPending =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
+    private val pendingRecreateJobs = ConcurrentHashMap<Long, Job>()
+    private val pendingRecreateReasons =
+        ConcurrentHashMap<Long, RecreateReason>()
+
+    /** Bumped by removeAccount so any recreate scheduled before
+     *  the removal can never re-add the account (finding 6). */
+    private val accountGeneration = ConcurrentHashMap<Long, Int>()
+
+    // v1.1.27 (audit finding 10): an uncaught exception in any
+    // engine coroutine is logged, never a process crash. Jobs
+    // still guard their own bodies; this is the last line.
+    private val engineScope = CoroutineScope(
+        Dispatchers.IO + SupervisorJob() +
+            CoroutineExceptionHandler { _, e ->
+                SipLogger.log(TAG, "Engine coroutine failed: ${e.message}", true)
+            }
+    )
     private var durationJob: Job? = null
     private var wakeLockManager: SipWakeLockManager? = null
     @Volatile
@@ -559,13 +892,18 @@ object SipEngine {
                         // DB-free; it takes effect from the next
                         // engine start. stunIgnoreFailure keeps a
                         // dead STUN server from failing init.
-                        val iceStun = cachedIceStunServer()
-                        if (iceStun != null) {
-                            stunServer.add(iceStun)
+                        // v1.1.27 (audit finding 7): per-account
+                        // cache, validated values only, capped.
+                        // An invalid or orphaned cached value can
+                        // no longer stall or brick every start.
+                        val iceStunServers = cachedIceStunServers()
+                        if (iceStunServers.isNotEmpty()) {
+                            iceStunServers.forEach { stunServer.add(it) }
                             stunIgnoreFailure = true
                             SipLogger.log(
                                 TAG,
-                                "Endpoint STUN enabled for ICE opt-in account: $iceStun",
+                                "Endpoint STUN enabled for ICE opt-in " +
+                                    "account(s): $iceStunServers",
                                 false
                             )
                         }
@@ -635,6 +973,11 @@ object SipEngine {
         try {
             val db = RingivaDatabase.getInstance(appContext)
             val accounts = db.sipAccountDao().getEnabledAccounts()
+            // v1.1.27 (audit finding 7): the endpoint-STUN cache
+            // is reconciled against DB truth on every boot, so a
+            // deleted/disabled ICE account's server is dropped
+            // instead of stalling every future cold start.
+            reconcileIceStunCache(accounts)
             for (raw in accounts) {
                 val acc = SipRegistrar.normalised(raw)
                 if (acc != raw) {
@@ -676,8 +1019,130 @@ object SipEngine {
         }
     }
 
-    fun addAccount(account: SipAccountEntity, overridePassword: String? = null): Boolean {
+    fun addAccount(account: SipAccountEntity, overridePassword: String? = null): Boolean =
+        addAccountInternal(account, overridePassword, guardLiveCall = false)
+
+    /**
+     * Work done on the caller's (IO) thread so the PJSIP thread
+     * never blocks on it: decrypted passwords and the active
+     * link snapshot (getLinkProperties is a Binder IPC). Null
+     * fields mean "compute on the PJSIP thread as before" — the
+     * network-change rebuild path, which already runs there.
+     */
+    private data class PrecomputedAccountData(
+        val password: String?,
+        val turnPassword: String?,
+        val networkHandle: Long,
+        val linkAddressHosts: List<String>,
+        val advertisedNat64Prefix: String?,
+        val hasLinkSnapshot: Boolean
+    )
+
+    private fun computeLinkSnapshot(): PrecomputedAccountData {
+        var handle = 0L
+        var hosts = emptyList<String>()
+        var prefix: String? = null
+        var ok = false
+        try {
+            if (::appContext.isInitialized) {
+                val cm = appContext.getSystemService(
+                    Context.CONNECTIVITY_SERVICE
+                ) as? ConnectivityManager
+                val net = try { cm?.activeNetwork } catch (_: Throwable) { null }
+                handle = try { net?.networkHandle ?: 0L } catch (_: Throwable) { 0L }
+                val link = try {
+                    if (cm != null && net != null) cm.getLinkProperties(net) else null
+                } catch (_: Throwable) {
+                    null
+                }
+                hosts = link?.linkAddresses
+                    ?.mapNotNull { it.address?.hostAddress }
+                    .orEmpty()
+                prefix = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        link?.nat64Prefix?.let { p ->
+                            val addr = p.address.hostAddress
+                            if (!addr.isNullOrBlank()) "$addr/${p.prefixLength}" else null
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                ok = true
+            }
+        } catch (_: Throwable) {}
+        return PrecomputedAccountData(null, null, handle, hosts, prefix, ok)
+    }
+
+    private fun addAccountInternal(
+        account: SipAccountEntity,
+        overridePassword: String? = null,
+        guardLiveCall: Boolean = false,
+        expectedGeneration: Int? = null
+    ): Boolean {
+        // A guarded recreate scheduled before a removeAccount must
+        // never re-add the account, even if the removal landed
+        // after the job's own checks (audit finding 6).
+        if (expectedGeneration != null &&
+            generationOf(account.id) != expectedGeneration
+        ) {
+            SipLogger.log(
+                TAG,
+                "addAccount ${account.id}: dropped, account removed " +
+                    "since recreate was scheduled",
+                false
+            )
+            return false
+        }
         SipLogger.log(TAG, "addAccount: id=${account.id} user=${account.sipUsername} registrar=${SipRegistrar.registrarUri(account)}")
+        // Validate + decrypt on the caller's thread (IO for every
+        // verified caller) before touching the old delegate, so a
+        // keystore failure keeps the last-good delegate and the
+        // PJSIP thread never blocks on Keystore (v1.1.27).
+        val normalised = SipRegistrar.normalised(account)
+        val problem = SipRegistrar.validationProblem(normalised)
+        if (problem != null) {
+            lastCallError = problem
+            SipLogger.log(TAG, "addAccount ${normalised.id}: $problem; keeping last-good delegate", true)
+            setAccountStatus(normalised.id, "Needs Attention")
+            return false
+        }
+        val password: String = if (!overridePassword.isNullOrBlank()) {
+            overridePassword
+        } else {
+            val result = KeystoreHelper.decryptResult(normalised.passwordEncrypted)
+            if (result.isFailure) {
+                val msg = "Stored password unreadable — please re-enter it."
+                lastCallError = msg
+                SipLogger.log(TAG, "addAccount ${normalised.id}: stored password could not be decrypted; keeping last-good delegate", true)
+                setAccountStatus(normalised.id, "Password Unreadable")
+                if (::appContext.isInitialized) {
+                    engineScope.launch {
+                        try {
+                            RingivaDatabase.getInstance(appContext).sipAccountDao()
+                                .updateRegistrationStatus(normalised.id, "Password Unreadable", msg, 0, System.currentTimeMillis())
+                        } catch (_: Throwable) {}
+                    }
+                }
+                return false
+            }
+            result.getOrDefault("")
+        }
+        val turnPassword: String? = if (
+            normalised.turnUsername.isNotBlank() &&
+            normalised.turnPasswordEncrypted.isNotBlank()
+        ) {
+            KeystoreHelper.decryptResult(normalised.turnPasswordEncrypted)
+                .getOrDefault("")
+        } else {
+            null
+        }
+        val precomputed = computeLinkSnapshot().copy(
+            password = password,
+            turnPassword = turnPassword
+        )
         // v1.1.26: bounded SRV + address-family pre-resolution on
         // the caller's thread (all callers are on IO — verified:
         // loadAndRegisterDatabaseAccounts engineScope, ViewModel
@@ -696,24 +1161,32 @@ object SipEngine {
                         Context.CONNECTIVITY_SERVICE
                     ) as? ConnectivityManager
                     val net = cm?.activeNetwork
-                    val handle = try { net?.networkHandle ?: 0L } catch (_: Throwable) { 0L }
-                    val retrying = (regRetryAttempt[account.id] ?: 0) > 0
-                    if (retrying) {
-                        SipDnsResolver.invalidateForRetry(host, account.transport)
-                    }
+                    val handle = precomputed.networkHandle
+                    // v1.1.27: an explicit non-default port pins
+                    // the target (RFC 3263) — do not even query
+                    // SRV for it (pre-resolve previously ignored
+                    // the pinned port and wasted/poisoned cache).
+                    val writtenPort = SipRegistrar.registrarPort(account)
+                    val defaultPort =
+                        if (account.transport.uppercase() == "TLS") 5061 else 5060
                     val srvApplicable = account.dnsSrv &&
-                        SipRegistrar.proxyUri(account) == null
+                        SipRegistrar.proxyUri(account) == null &&
+                        (writtenPort == 5060 || writtenPort == defaultPort)
+                    // A cached resolution — including an empty
+                    // "no SRV" answer — is honoured until expiry;
+                    // the route walk needs a stable target list,
+                    // so retries never invalidate/reorder it.
                     if (srvApplicable &&
-                        SipDnsResolver.selectSrvTarget(
-                            host, account.transport, handle, 0
+                        SipDnsResolver.getCachedSrvResolution(
+                            host, account.transport, handle
                         ) == null
                     ) {
                         SipDnsResolver.resolveAndCacheSrv(
                             host, account.transport, cm, net
                         )
                     }
-                    if (!SipDnsResolver.hasFamilyCache(host)) {
-                        SipDnsResolver.resolveAndCacheFamily(host)
+                    if (!SipDnsResolver.hasFamilyCache(host, handle)) {
+                        SipDnsResolver.resolveAndCacheFamily(host, net)
                     }
                 }
             }
@@ -721,7 +1194,10 @@ object SipEngine {
             SipLogger.log(TAG, "addAccount DNS pre-resolve skipped: ${t.message}", false)
         }
         val result = runOnPjsipThreadAndWait {
-            addAccountOnPjsipThread(account, overridePassword)
+            addAccountOnPjsipThread(
+                account, overridePassword, guardLiveCall, precomputed,
+                expectedGeneration
+            )
         }
         if (result == null) {
             // FIX (1.1.23, DialDuo 10a8b87): a busy/timed-out PJSIP
@@ -756,7 +1232,13 @@ object SipEngine {
         return result
     }
 
-    private fun addAccountOnPjsipThread(account: SipAccountEntity, overridePassword: String? = null): Boolean {
+    private fun addAccountOnPjsipThread(
+        account: SipAccountEntity,
+        overridePassword: String? = null,
+        guardLiveCall: Boolean = false,
+        precomputed: PrecomputedAccountData? = null,
+        expectedGeneration: Int? = null
+    ): Boolean {
         registerCurrentThreadEx()
         val ep = endpoint ?: run {
             SipLogger.log(TAG, "addAccount failed: endpoint is null", true)
@@ -785,7 +1267,12 @@ object SipEngine {
         // delegate. Before this fix the check ran after the delete, so a
         // keystore failure stranded the account: the last-good delegate was
         // already gone and PJSIP's own 30 s retry died with it.
-        val password: String = if (!overridePassword.isNullOrBlank()) {
+        // Normally decrypted on the caller's IO thread
+        // (addAccountInternal); the network-change rebuild path
+        // runs here directly and decrypts as before.
+        val password: String = if (precomputed?.password != null) {
+            precomputed.password
+        } else if (!overridePassword.isNullOrBlank()) {
             overridePassword
         } else {
             val result = KeystoreHelper.decryptResult(acc.passwordEncrypted)
@@ -810,58 +1297,36 @@ object SipEngine {
             // Cache-only reads here (PJSIP thread never blocks on
             // DNS); addAccount() pre-resolves SRV + family on IO.
             val cleanDomainEarly = SipRegistrar.resolveRegistrarHost(acc)
-            val cm = try {
-                appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
-                    as? ConnectivityManager
-            } catch (_: Throwable) {
-                null
+            // Link snapshot normally computed on the caller's IO
+            // thread (getLinkProperties is a Binder IPC and must
+            // not block the PJSIP thread); the network-change
+            // rebuild path computes it here as before.
+            val snapshot = if (precomputed?.hasLinkSnapshot == true) {
+                precomputed
+            } else {
+                computeLinkSnapshot()
             }
-            val activeNet = try { cm?.activeNetwork } catch (_: Throwable) { null }
-            val activeNetHandle = try {
-                activeNet?.networkHandle ?: 0L
-            } catch (_: Throwable) {
-                0L
-            }
+            val activeNetHandle = snapshot.networkHandle
             if (activeNetHandle != 0L && lastNat64NetworkHandle != 0L &&
                 activeNetHandle != lastNat64NetworkHandle
             ) {
                 // New network: yesterday's NAT64 verdicts are void.
+                // Only network-scoped verdicts are cleared here —
+                // other accounts' live-transport state
+                // (accountUsingIpv6/prefix) stays truthful until
+                // each account is actually re-added on the new
+                // network (v1.1.27; clearing it globally made the
+                // state lie for still-live delegates).
                 accountForceNat64Ipv6.clear()
                 accountNat64UpgradeAttempted.clear()
-                accountUsingIpv6.clear()
-                accountNat64Prefix.clear()
+                accountNat64RevertPending.clear()
+                accountRouteFallbackPending.clear()
+                regRetryAttempt.clear()
                 SipDnsResolver.clearCaches()
             }
             if (activeNetHandle != 0L) lastNat64NetworkHandle = activeNetHandle
-            val activeLink = try {
-                if (cm != null && activeNet != null) {
-                    cm.getLinkProperties(activeNet)
-                } else {
-                    null
-                }
-            } catch (_: Throwable) {
-                null
-            }
-            val linkAddressHosts = activeLink?.linkAddresses
-                ?.mapNotNull { it.address?.hostAddress }
-                .orEmpty()
-            val advertisedNat64Prefix =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    try {
-                        activeLink?.nat64Prefix?.let { prefix ->
-                            val addr = prefix.address.hostAddress
-                            if (!addr.isNullOrBlank()) {
-                                "$addr/${prefix.prefixLength}"
-                            } else {
-                                null
-                            }
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                } else {
-                    null
-                }
+            val linkAddressHosts = snapshot.linkAddressHosts
+            val advertisedNat64Prefix = snapshot.advertisedNat64Prefix
             val isNat64OrClatNetwork = Nat64Policy.isNat64OrClatLink(
                 linkAddressHosts = linkAddressHosts,
                 hasNat64Prefix = advertisedNat64Prefix != null
@@ -882,6 +1347,48 @@ object SipEngine {
                 (writtenPort == 5060 || writtenPort == defaultPort) &&
                 !Nat64Policy.isIpAddressLiteral(cleanDomainEarly)
             val retryAttempt = regRetryAttempt[acc.id] ?: 0
+            val srvResolution = if (srvApplicable) {
+                SipDnsResolver.getCachedSrvResolution(
+                    cleanDomainEarly, acc.transport, activeNetHandle
+                ) ?: if (activeNetHandle != 0L) {
+                    SipDnsResolver.getCachedSrvResolution(
+                        cleanDomainEarly, acc.transport, 0L
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            if (srvResolution?.serviceUnavailable == true) {
+                // RFC 2782 "." target: the domain explicitly says
+                // SIP is not available there. Honest failure,
+                // last-good delegate kept, no silent direct
+                // fallback (turning DNS SRV off in the account
+                // settings is the user's override).
+                val msg = "SIP service unavailable at $cleanDomainEarly " +
+                    "(DNS SRV target \".\")"
+                lastCallError = msg
+                SipLogger.log(TAG, "addAccount ${acc.id}: $msg; keeping last-good delegate", true)
+                setAccountStatus(acc.id, "Registration Failed")
+                engineScope.launch {
+                    try {
+                        RingivaDatabase.getInstance(appContext).sipAccountDao()
+                            .updateRegistrationStatus(
+                                acc.id, "Registration Failed", msg, 0,
+                                System.currentTimeMillis()
+                            )
+                    } catch (_: Throwable) {}
+                }
+                return false
+            }
+            val srvTargets = srvResolution?.records.orEmpty()
+            // Attempt walk: SRV targets in order, then direct
+            // host:port (selectSrvTarget returns null past the
+            // end). Targets were validated before caching and are
+            // re-validated here before any URI is built from them
+            // (audit findings 1/2) — an invalid target drops to
+            // the direct route, never into a proxy URI.
             val cachedSrv = if (srvApplicable) {
                 SipDnsResolver.selectSrvTarget(
                     cleanDomainEarly, acc.transport, activeNetHandle, retryAttempt
@@ -894,18 +1401,20 @@ object SipEngine {
                 }
             } else {
                 null
-            }
+            }?.takeIf { SipDnsResolver.isValidSrvTarget(it.target) }
             val effectiveTargetHost = cachedSrv?.target
                 ?: cleanDomainEarly.removePrefix("[").removeSuffix("]")
             val isTargetIpv6Literal = Nat64Policy.isIpv6Literal(effectiveTargetHost)
-            val isTargetIpv6Only = SipDnsResolver.isHostIpv6Only(effectiveTargetHost)
-            val isTargetDualStack = SipDnsResolver.isHostDualStack(effectiveTargetHost)
+            val isTargetIpv6Only =
+                SipDnsResolver.isHostIpv6Only(effectiveTargetHost, activeNetHandle)
+            val isTargetDualStack =
+                SipDnsResolver.isHostDualStack(effectiveTargetHost, activeNetHandle)
             val nat64FallbackIpv4 = if (
                 SipRegistrar.proxyUri(acc) == null &&
                 !isTargetIpv6Literal && !isTargetIpv6Only && !isTargetDualStack &&
                 effectiveNat64Prefix != null
             ) {
-                SipDnsResolver.getCachedIpv4Address(effectiveTargetHost)
+                SipDnsResolver.getCachedIpv4Address(effectiveTargetHost, activeNetHandle)
             } else {
                 null
             }
@@ -918,8 +1427,15 @@ object SipEngine {
             }
             val forceNat64Ipv6 = acc.id in accountForceNat64Ipv6 &&
                 nat64FallbackIp != null
+            // Normalised setting (unknown -> IPv4), consistent
+            // with AccountConfigPolicy.normalizeIpVersion; the raw
+            // stored value previously sent unknown values down the
+            // Dual path (audit finding 11).
+            val normalizedIpVersion =
+                app.netlify.ringiva.data.AccountConfigPolicy
+                    .normalizeIpVersion(acc.ipVersion)
             val preferIpv6 = Nat64Policy.shouldPreferIpv6(
-                ipVersionSetting = acc.ipVersion,
+                ipVersionSetting = normalizedIpVersion,
                 isIpv6Literal = isTargetIpv6Literal,
                 isIpv6Only = isTargetIpv6Only,
                 isDualStack = isTargetDualStack,
@@ -934,8 +1450,12 @@ object SipEngine {
             // and keep the last-good delegate — the old code left the
             // account unpinned and PJSIP could register it over a
             // different (plaintext) transport. v1.1.26: family-aware,
-            // with IPv4 fallback when IPv6 was merely preferred (not
-            // required by an IPv6-only/literal target).
+            // with IPv4 fallback when the IPv6 transport cannot be
+            // created. Only an IPv6-literal registrar blocks the
+            // fallback (an IPv4 transport cannot reach it, and the
+            // last-good delegate is worth more than a doomed
+            // recreate); an AAAA-only snapshot never disables it
+            // (v1.1.27, audit finding 3).
             var usingIpv6Transport = false
             var tpId = transportManager.createTransport(
                 ep, acc.transport, appContext,
@@ -944,7 +1464,7 @@ object SipEngine {
             )
             if (tpId >= 0) {
                 usingIpv6Transport = preferIpv6
-            } else if (preferIpv6 && !isTargetIpv6Literal && !isTargetIpv6Only) {
+            } else if (preferIpv6 && !isTargetIpv6Literal) {
                 SipLogger.log(
                     TAG,
                     "addAccount ${acc.id}: IPv6 transport unavailable, falling back to IPv4",
@@ -968,13 +1488,6 @@ object SipEngine {
                     } catch (_: Throwable) {}
                 }
                 return false
-            }
-
-            // Remove previous instance if existing (only now that the new
-            // config is proven usable — password decrypted above).
-            accountMap[acc.id]?.let { oldDelegate ->
-                try { oldDelegate.delete() } catch (_: Throwable) {}
-                accountMap.remove(acc.id)
             }
 
             val cleanUsername = acc.sipUsername.trim()
@@ -1009,6 +1522,8 @@ object SipEngine {
             val effective = app.netlify.ringiva.data.AccountConfigPolicy.effective(
                 acc, idDomain, BuildConfig.VERSION_NAME
             )
+            val callerIdHeadersSent = effective.callerId.isNotBlank() &&
+                !Nat64Policy.callerIdHeadersSuppressed(retryAttempt, srvTargets.size)
             val acfg = AccountConfig().apply {
                 idUri = effective.idUri
 
@@ -1020,12 +1535,17 @@ object SipEngine {
                 regConfig.delayBeforeRefreshSec = effective.delayBeforeRefreshSec.toLong()
 
                 // FIX (1.1.26, R-13): Outbound Caller ID is sent as
-                // P-Asserted-Identity + Remote-Party-ID headers when
-                // set (sanitised in AccountConfigPolicy). The identity
-                // user is never substituted, so registration/auth are
-                // untouched; providers that honour PAI/RPID present
-                // the CLI, others ignore the headers.
-                if (effective.callerId.isNotBlank()) {
+                // P-Asserted-Identity + Remote-Party-ID headers only
+                // when the user actually set it (sanitised in
+                // AccountConfigPolicy; blank = no headers, exactly
+                // pre-v1.1.26). The identity user is never
+                // substituted, so registration/auth are untouched;
+                // providers that honour PAI/RPID present the CLI,
+                // others ignore the headers. v1.1.27: if every
+                // route with headers failed, the final walk attempt
+                // omits them so a provider rejecting PAI/RPID still
+                // registers (audit finding 11).
+                if (callerIdHeadersSent) {
                     val pai = SipHeader().apply {
                         hName = "P-Asserted-Identity"
                         hValue = "<sip:${effective.callerId}@$idDomain>"
@@ -1038,31 +1558,45 @@ object SipEngine {
                     regConfig.headers.add(rpid)
                 }
 
-                // Media family + SRTP + RTP ports (v1.1.26, M-18).
-                // Defaults reproduce previous behaviour exactly:
-                // IPv4 transport -> ipv6Use DISABLED, SRTP Off ->
-                // DISABLED, RTP port range from the stored fields
-                // clamped to sane bounds.
-                mediaConfig.ipv6Use = if (
-                    Nat64Policy.shouldEnableMediaIpv6(usingIpv6Transport)
-                ) {
-                    pjsua_ipv6_use.PJSUA_IPV6_ENABLED
-                } else {
-                    pjsua_ipv6_use.PJSUA_IPV6_DISABLED
+                // Media family + SRTP + RTP ports (v1.1.26, M-18;
+                // defaults restored v1.1.27, audit finding 11).
+                // Untouched accounts keep the exact pre-v1.1.26
+                // PJSIP defaults: ipv6Use/srtpUse/
+                // srtpSecureSignaling and the RTP port range are
+                // only written when the user actually configured
+                // something non-default (or the transport family
+                // requires it).
+                when (Nat64Policy.mediaIpv6UseAction(
+                    usingIpv6Transport, normalizedIpVersion
+                )) {
+                    Nat64Policy.MediaIpv6UseAction.ENABLE ->
+                        mediaConfig.ipv6Use =
+                            pjsua_ipv6_use.PJSUA_IPV6_ENABLED
+                    Nat64Policy.MediaIpv6UseAction.DISABLE ->
+                        mediaConfig.ipv6Use =
+                            pjsua_ipv6_use.PJSUA_IPV6_DISABLED
+                    Nat64Policy.MediaIpv6UseAction.LEAVE_UNSET -> Unit
                 }
-                mediaConfig.srtpUse = when (effective.srtpMode) {
-                    "Optional" -> pjmedia_srtp_use.PJMEDIA_SRTP_OPTIONAL
-                    "Mandatory" -> pjmedia_srtp_use.PJMEDIA_SRTP_MANDATORY
-                    else -> pjmedia_srtp_use.PJMEDIA_SRTP_DISABLED
+                when (effective.srtpMode) {
+                    "Optional" ->
+                        mediaConfig.srtpUse =
+                            pjmedia_srtp_use.PJMEDIA_SRTP_OPTIONAL
+                    "Mandatory" ->
+                        mediaConfig.srtpUse =
+                            pjmedia_srtp_use.PJMEDIA_SRTP_MANDATORY
+                    else -> Unit // Off: leave unset, as pre-v1.1.26.
                 }
-                // SRTP over plain UDP signalling must be allowed or
-                // Optional/Mandatory could never negotiate outside
-                // TLS; 0 = secure signalling not required.
-                mediaConfig.srtpSecureSignaling = 0
-                val rtpStart = acc.rtpPortStart.coerceIn(1024, 65534)
-                val rtpEnd = acc.rtpPortEnd.coerceIn(rtpStart, 65535)
-                mediaConfig.transportConfig.port = rtpStart.toLong()
-                mediaConfig.transportConfig.portRange = (rtpEnd - rtpStart).toLong()
+                if (Nat64Policy.shouldSetSrtpSecureSignaling(effective.srtpMode)) {
+                    // SRTP over plain UDP signalling must be allowed
+                    // or Optional/Mandatory could never negotiate
+                    // outside TLS; 0 = secure signalling not required.
+                    mediaConfig.srtpSecureSignaling = 0
+                }
+                Nat64Policy.rtpPortRangeOrNull(acc.rtpPortStart, acc.rtpPortEnd)
+                    ?.let { (rtpPort, rtpRange) ->
+                        mediaConfig.transportConfig.port = rtpPort
+                        mediaConfig.transportConfig.portRange = rtpRange
+                    }
 
                 try {
                     // FIX (1.1.17, DialDuo parity): do NOT use STUN for SIP
@@ -1078,14 +1612,15 @@ object SipEngine {
                     natConfig.udpKaIntervalSec = effective.udpKeepAliveIntervalSec
                     natConfig.contactRewriteUse = 1
                     natConfig.contactUseSrcPort = 1
-                    // v1.1.26 (NAT64 chain): on NAT64/CLAT links the
-                    // carrier middlebox rewrites Via/received to a
-                    // synthesized IPv6 literal; copying it into IPv4
-                    // requests poisons them, so via-rewrite is off
-                    // there only (DialDuo policy). Everywhere else
-                    // stays 1, exactly as before.
-                    natConfig.viaRewriteUse =
-                        Nat64Policy.viaRewriteUse(isNat64OrClatNetwork)
+                    // v1.1.27 (audit finding 9): via-rewrite is off
+                    // only when this account actually runs on an
+                    // IPv6 transport over a NAT64/CLAT link. An
+                    // IPv4 account on a PREF64/CLAT (or merely
+                    // NAT64-advertising dual-stack) link keeps 1,
+                    // the proven pre-v1.1.26 value.
+                    natConfig.viaRewriteUse = Nat64Policy.viaRewriteUse(
+                        isNat64OrClatNetwork, usingIpv6Transport
+                    )
                     natConfig.sdpNatRewriteUse = 1
                     // FIX (1.1.23): wire the account's ICE/TURN fields,
                     // which were stored but never reached PJSIP.
@@ -1128,15 +1663,14 @@ object SipEngine {
                         }
                         if (acc.turnUsername.isNotBlank()) {
                             natConfig.turnUserName = acc.turnUsername.trim()
-                            val turnPassword = if (
-                                acc.turnPasswordEncrypted.isNotBlank()
-                            ) {
-                                KeystoreHelper.decryptResult(
-                                    acc.turnPasswordEncrypted
-                                ).getOrDefault("")
-                            } else {
-                                ""
-                            }
+                            val turnPassword = precomputed?.turnPassword
+                                ?: if (acc.turnPasswordEncrypted.isNotBlank()) {
+                                    KeystoreHelper.decryptResult(
+                                        acc.turnPasswordEncrypted
+                                    ).getOrDefault("")
+                                } else {
+                                    ""
+                                }
                             natConfig.turnPassword = turnPassword
                             // 0 = plain password (pjsua2 cred data type).
                             natConfig.turnPasswordType = 0
@@ -1201,6 +1735,44 @@ object SipEngine {
                 sipConfig.transportId = tpId
             }
 
+            // v1.1.27 (audit findings 2/5): the new config is
+            // fully built and validated (password, transport, SRV
+            // target, proxy URIs) BEFORE the old delegate is
+            // touched, so a failure above leaves the last-good
+            // registration running. For guarded recreates (NAT64
+            // upgrade/revert, route fallback) the live-call check
+            // is repeated here, on the PJSIP thread, at the exact
+            // moment of delete — closing the race where a call
+            // starts between the IO-thread check and the delete.
+            // All account delete/create runs on this single PJSIP
+            // thread, so delete and create are serialised with
+            // respect to each other and to registration callbacks
+            // dispatched here; pjsua2 offers no stronger quiesce.
+            if (expectedGeneration != null &&
+                generationOf(acc.id) != expectedGeneration
+            ) {
+                SipLogger.log(
+                    TAG,
+                    "addAccount ${acc.id}: dropped at delete time, " +
+                        "account removed since recreate was scheduled",
+                    false
+                )
+                return false
+            }
+            if (guardLiveCall && hasLiveCall()) {
+                SipLogger.log(
+                    TAG,
+                    "addAccount ${acc.id}: guarded recreate deferred, " +
+                        "call live at delete time; keeping last-good delegate",
+                    false
+                )
+                return false
+            }
+            val oldDelegate = accountMap.remove(acc.id)
+            if (oldDelegate != null) {
+                try { oldDelegate.delete() } catch (_: Throwable) {}
+            }
+
             val delegate = SipAccountDelegate(
                 accountId = acc.id,
                 accountEntity = acc,
@@ -1218,15 +1790,76 @@ object SipEngine {
             regEpoch[acc.id] = newEpoch
             regEvents[acc.id] = RegEvent(newEpoch, "Registering", 0, System.currentTimeMillis())
 
-            delegate.create(acfg)
+            // v1.1.27: publish state BEFORE create, so a fast
+            // onRegState during create already sees this attempt's
+            // config/family/route instead of the previous
+            // delegate's (state-after-create race). Rolled back
+            // below if create fails.
             accountMap[acc.id] = delegate
             accountConfigs[acc.id] = acc
             accountUsingIpv6[acc.id] = usingIpv6Transport
+            accountRouteInfo[acc.id] = AccountRouteInfo(
+                srvTargetCount = srvTargets.size,
+                callerIdHeadersSent = callerIdHeadersSent,
+                dualFamilyFlipAvailable =
+                    normalizedIpVersion == "Dual" &&
+                        (isTargetDualStack || nat64FallbackIp != null)
+            )
+            try {
+                delegate.create(acfg)
+            } catch (e: Throwable) {
+                // Roll back the pre-published state; the account is
+                // honestly unregistered now (old delegate already
+                // deleted), so say so and, when an SRV route was in
+                // use, walk straight to the direct route instead of
+                // staying pinned to a route that cannot even be
+                // created (audit findings 1/2).
+                if (accountMap[acc.id] === delegate) accountMap.remove(acc.id)
+                // accountRouteInfo is kept: it describes the route
+                // that just failed, and the fallback walk (direct,
+                // then no-caller-ID) keys off it.
+                SipLogger.log(
+                    TAG,
+                    "Failed to create account ${acc.id}: ${e.message}",
+                    true
+                )
+                lastCallError = "Could not create SIP account: ${e.message}"
+                setAccountStatus(acc.id, "Registration Failed")
+                if (cachedSrv != null && srvTargets.isNotEmpty()) {
+                    regRetryAttempt[acc.id] = srvTargets.size
+                    accountRouteFallbackPending.add(acc.id)
+                    scheduleGuardedRecreate(
+                        acc.id,
+                        RecreateReason.ROUTE_FALLBACK,
+                        stillWanted = { acc.id in accountRouteFallbackPending }
+                    )
+                }
+                return false
+            }
+            // This attempt is the pending recreate, now running.
+            accountRouteFallbackPending.remove(acc.id)
+            accountNat64RevertPending.remove(acc.id)
+            if (acc.id in accountForceNat64Ipv6 && !usingIpv6Transport) {
+                // The upgrade was attempted but could not land on
+                // IPv6 (no NAT64 synthesis data, or IPv6 transport
+                // unavailable and IPv4 fallback taken). Clear the
+                // force flag so registration success does not
+                // retrigger the upgrade in a recreate loop; the
+                // once-per-network attempted flag already prevents
+                // re-detection until the network changes.
+                accountForceNat64Ipv6.remove(acc.id)
+                SipLogger.log(
+                    TAG,
+                    "NAT64 upgrade for ${acc.id} could not use IPv6; " +
+                        "staying on IPv4 for this network",
+                    true
+                )
+            }
             // Cache the ICE STUN opt-in for the next engine start
-            // (endpoint-global list; see doInitLocked). Clearing the
-            // opt-in clears the cache so the stall is never paid by
-            // an account that no longer asks for ICE.
-            cacheIceStunServer(
+            // (endpoint-global list; see doInitLocked), per account
+            // so accounts cannot clobber each other (finding 7).
+            updateIceStunCacheForAccount(
+                acc.id,
                 if (effective.iceEnabled) effective.stunServer else null
             )
 
@@ -1240,23 +1873,45 @@ object SipEngine {
     }
 
     fun removeAccount(accountId: Long) {
+        // v1.1.27 (audit findings 6/7): invalidate pending
+        // recreates and drop in-memory state synchronously, so a
+        // delayed NAT64 upgrade/revert/fallback can never
+        // resurrect a deleted/disabled account, and the endpoint
+        // STUN cache entry dies with the account. The native
+        // delete itself stays serialised on the PJSIP thread.
+        accountGeneration[accountId] = generationOf(accountId) + 1
+        pendingRecreateJobs.remove(accountId)?.cancel()
+        pendingRecreateReasons.remove(accountId)
+        accountConfigs.remove(accountId)
+        accountRouteInfo.remove(accountId)
+        accountUsingIpv6.remove(accountId)
+        accountNat64Prefix.remove(accountId)
+        accountForceNat64Ipv6.remove(accountId)
+        accountNat64UpgradeAttempted.remove(accountId)
+        accountNat64RevertPending.remove(accountId)
+        accountRouteFallbackPending.remove(accountId)
+        regRetryAttempt.remove(accountId)
+        updateIceStunCacheForAccount(accountId, null)
         runOnPjsipThread {
             registerCurrentThreadEx()
-            accountMap[accountId]?.let { delegate ->
+            accountMap.remove(accountId)?.let { delegate ->
                 try {
                     delegate.delete()
                     SipLogger.log(TAG, "Account $accountId removed from PJSIP")
                 } catch (e: Throwable) {
                     SipLogger.log(TAG, "Error removing account $accountId: ${e.message}", true)
                 }
-                accountMap.remove(accountId)
-                accountConfigs.remove(accountId)
             }
-            // v1.1.26: NAT64/SRV per-account state dies with the account.
+            // An add that was already queued ahead of this removal
+            // may have re-published state; the removal wins.
+            accountConfigs.remove(accountId)
+            accountRouteInfo.remove(accountId)
             accountUsingIpv6.remove(accountId)
             accountNat64Prefix.remove(accountId)
             accountForceNat64Ipv6.remove(accountId)
             accountNat64UpgradeAttempted.remove(accountId)
+            accountNat64RevertPending.remove(accountId)
+            accountRouteFallbackPending.remove(accountId)
             regRetryAttempt.remove(accountId)
         }
     }
@@ -2093,7 +2748,14 @@ object SipEngine {
         // above, and onCallDisconnectedInternal records from it.
         _activeCall.value = null
         _incomingCall.value = null
-        // v1.1.26: a NAT64 upgrade deferred during this call may run now.
+        // v1.1.27 (audit finding 5): a deferred NAT64 upgrade /
+        // revert / route fallback may be scheduled now, but it
+        // must not delete+recreate the account while the native
+        // call is still tearing down. The scheduled job re-checks
+        // hasLiveCall (callMap included) after its delay and
+        // again on the PJSIP thread at delete time; if teardown
+        // outlasts the delay, onCallDisconnectedInternal
+        // reschedules from the disconnect callback.
         schedulePendingNat64Upgrades()
     }
 
@@ -2306,6 +2968,12 @@ object SipEngine {
                 }
             }
         }
+
+        // v1.1.27: deferred recreates resume from the real
+        // disconnect (remote hangup / reject included, not only
+        // local endCall). The job's delay + hasLiveCall re-checks
+        // cover the session-clearing handler below.
+        schedulePendingNat64Upgrades()
 
         Handler(Looper.getMainLooper()).postDelayed({
             if (_activeCall.value?.callId == callId.toString()) {

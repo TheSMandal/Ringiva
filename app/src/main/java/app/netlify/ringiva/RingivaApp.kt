@@ -2,12 +2,12 @@ package app.netlify.ringiva
 
 import android.app.Application
 import android.util.Log
-import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import app.netlify.ringiva.data.CrashReportStore
 import app.netlify.ringiva.data.RingivaDatabase
 import app.netlify.ringiva.service.SipKeepAliveService
 import app.netlify.ringiva.sip.NetworkMonitoringManager
@@ -32,9 +32,11 @@ class RingivaApp : Application() {
             // FIX (1.1.25, audit M-28): persist the crash privately
             // before delegating. The in-memory log buffer dies with
             // the process and the phone has no bug-report option, so
-            // before this a crash left no evidence at all. One file,
-            // app-private storage, redacted log tail, overwritten by
-            // the next crash — never uploaded anywhere.
+            // before this a crash left no evidence at all. App-private
+            // storage, redacted log tail — never uploaded anywhere.
+            // v1.1.27: the previous crash is kept too (rotation in
+            // CrashReportStore) and SIP Diagnostics can view/share
+            // both; before that there was no UI to read the file.
             persistCrashReport(thread, throwable)
             // Delegate to system handler if available to preserve standard Android debug behavior
             defaultHandler?.uncaughtException(thread, throwable)
@@ -79,33 +81,32 @@ class RingivaApp : Application() {
     }
 
     /**
-     * Writes the last crash to filesDir/crash/last_crash.txt
-     * (app-private, M-28): timestamp, thread, redacted stack trace
-     * and the redacted SipLogger tail. Bounded size; any failure is
-     * swallowed — crash handling must never crash.
+     * Writes the crash to filesDir/crash/last_crash.txt
+     * (app-private, M-28), rotating the previous latest report to
+     * previous_crash.txt first (v1.1.27): timestamp, thread,
+     * redacted stack trace and the redacted SipLogger tail.
+     * Bounded size; any failure is swallowed — crash handling must
+     * never crash. Native crashes never reach this handler and
+     * write nothing; that limit is stated in the diagnostics UI.
      */
     private fun persistCrashReport(thread: Thread, throwable: Throwable) {
         try {
-            val dir = File(filesDir, "crash").apply { mkdirs() }
             val stack = StringWriter().also { writer ->
                 throwable.printStackTrace(PrintWriter(writer))
             }.toString()
             val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                 .format(Date())
-            val report = buildString {
-                append("Ringiva crash report\n")
-                append("Time: ").append(timestamp).append('\n')
-                append("Thread: ").append(thread.name)
-                    .append(" (id=").append(thread.id).append(")\n\n")
-                append(SipLogger.redact(stack))
-                append("\n--- Recent log (redacted) ---\n")
-                SipLogger.getLogs().takeLast(100).forEach { line ->
-                    append(line).append('\n')
-                }
-            }
-            // Cap at ~64 KB so a pathological stack/log cannot grow
-            // the file without bound.
-            File(dir, "last_crash.txt").writeText(report.take(64 * 1024))
+            val report = CrashReportStore.buildReport(
+                timestamp = timestamp,
+                threadName = thread.name,
+                threadId = thread.id,
+                stackTrace = stack,
+                logTail = SipLogger.getLogs(),
+                redact = SipLogger::redact
+            )
+            CrashReportStore.rotateAndWrite(
+                CrashReportStore.dir(filesDir), report
+            )
         } catch (_: Throwable) {
             // Never let crash persistence break crash handling.
         }

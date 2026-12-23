@@ -292,6 +292,17 @@ class SipKeepAliveService : Service() {
             Log.i(TAG, "Keep-alive service stopped at once: background service is off in Settings")
             return
         }
+        // FIX (1.1.27): foreground FIRST. A startForegroundService()
+        // start must foreground within ~5 s or Android kills the
+        // process (ForegroundServiceDidNotStartInTimeException);
+        // doing watchdog/wake-lock/heartbeat work before
+        // startForeground widened that window for no reason. If
+        // foregrounding fails, stop without arming anything.
+        createChannel()
+        if (!startForegroundWithType(buildNotification())) {
+            stopSelf()
+            return
+        }
         isRunning = true
         // The service is alive: no watchdog restart is needed.
         cancelWatchdog(this)
@@ -309,8 +320,6 @@ class SipKeepAliveService : Service() {
             wakeLockManager?.acquireCpuWakeLock()
         } catch (_: Throwable) {}
         scheduleHeartbeat(this)
-        createChannel()
-        startForegroundWithType(buildNotification())
     }
 
     /**
@@ -355,8 +364,9 @@ class SipKeepAliveService : Service() {
             .build()
     }
 
-    private fun startForegroundWithType(notif: Notification) {
-        try {
+    /** Returns true when the service actually foregrounded. */
+    private fun startForegroundWithType(notif: Notification): Boolean {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 // Same type as VoipCallService: PHONE_CALL, not
                 // MICROPHONE — the microphone type throws a
@@ -375,9 +385,11 @@ class SipKeepAliveService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID_KEEP_ALIVE, notif)
             }
+            true
         } catch (e: Throwable) {
             Log.e(TAG, "Keep-alive startForeground failed; stopping", e)
             try { stopSelf() } catch (_: Throwable) {}
+            false
         }
     }
 

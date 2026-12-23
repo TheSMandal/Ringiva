@@ -113,7 +113,11 @@ fun ReliableIncomingCenterScreen(
     val hasBatteryExemption = batteryExempt == true
 
     // 4. SIP Registration Check
-    val isSipRegistered = accounts.any { it.status == "Registered" }
+    // A switched-off account is never "registered", whatever a
+    // stale status row from an older build says (v1.1.27).
+    val isSipRegistered = accounts.any {
+        it.isEnabled && it.status == "Registered"
+    }
 
     // 5. Full-screen intent permission (Android 14+). Before 14 this
     // is granted at install time; on 14+ the user must switch it on

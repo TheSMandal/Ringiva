@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.26-22c55e.svg" alt="Version 1.1.26" />
+  <img src="https://img.shields.io/badge/version-1.1.27-22c55e.svg" alt="Version 1.1.27" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,9 +29,9 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.27](#whats-new-in-1127)
 - [What's new in 1.1.26](#whats-new-in-1126)
 - [What's new in 1.1.25](#whats-new-in-1125)
-- [What's new in 1.1.24](#whats-new-in-1124)
 - [Features](#features)
 - [Installation](#installation)
 - [Setup guide](#setup-guide)
@@ -54,6 +54,43 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.27
+
+A stability and honesty round after a full audit of the 1.1.26
+networking changes. The design is unchanged; two small additions sit
+inside existing screens.
+
+- **Switch an account off without deleting it.** Every SIP account
+  card now has an on/off switch: off unregisters at once (no incoming
+  or outgoing calls on that account), on registers again. The badge
+  honestly shows "Disabled", and switching the default account off
+  promotes the next enabled one.
+- **Crash report you can share.** If the app ever crashes, the report
+  is saved on the phone and can now be viewed and shared from
+  Settings → SIP Protocol Diagnostics, so a real cause can be found
+  instead of guessed. The last two reports are kept.
+- **Registration cannot get pinned to a bad route.** DNS SRV targets
+  are validated, DNS answers are verified (and respect Private DNS),
+  and if an SRV route fails registration falls back to the direct
+  registrar instead of retrying a dead target forever.
+- **NAT64/IPv6 hardening.** No account is recreated during a live
+  call, a deleted or switched-off account cannot be resurrected by
+  pending network work, a forced-IPv6 registration that times out
+  reverts properly, and an explicit IPv4 setting is never overridden
+  by a single DNS answer.
+- **No cold-start stalls.** DNS lookups are time-bounded and a stale
+  STUN cache can no longer stall app start after an ICE account is
+  removed.
+- **Caller names stay honest.** "Anonymous"/"Unknown"-style labels
+  from the network are never shown as a person's name, and call
+  history keeps your saved contact name first.
+- **Small search and call fixes.** Bengali T9 highlighting no longer
+  splits letters, Bengali digits in names match, and the in-call
+  screen shows the real measured call quality when available.
+
+Installs over v1.1.26 without uninstall; accounts, contacts,
+favourites, blocked numbers, history and recordings carry over.
 
 ## What's new in 1.1.26
 
@@ -128,22 +165,6 @@ findings were fixed in one build. The design is unchanged.
 
 Installs over v1.1.24 without uninstall; accounts, contacts,
 favourites, blocked numbers, history and recordings carry over.
-
-## What's new in 1.1.24
-
-- **Echo cancellation on by default, route-aware.** AEC is back on by
-  default to remove the slight echo heard with it fully off, but the
-  canceller tail now follows the audio route: full strength on the
-  loudspeaker, gentle on earpiece, wired headset and Bluetooth — so
-  your outgoing voice stays clear instead of garbled. The AEC switch
-  remains in Settings → Call Quality; turning it off disables the
-  software canceller on every route.
-- **Mute fixed.** Mute previously silenced what you heard while your
-  microphone stayed open. It now mutes your microphone only — the
-  other party hears silence, you keep hearing them — and stays muted
-  across earpiece/speaker switches and hold/un-hold. Call volume and
-  microphone/listening gains now run in their intended directions.
-  No UI changes. Installs over v1.1.23 without uninstall.
 
 ## Features
 
@@ -238,16 +259,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.26`).
+2. Open the latest release (for example `v1.1.27`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.26-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.26-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.26-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.26-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.26-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.27-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.27-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.27-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.27-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.27-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -372,7 +393,7 @@ and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.26 (`versionCode` 28)
+- **Version:** 1.1.27 (`versionCode` 29)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine

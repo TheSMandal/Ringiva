@@ -203,23 +203,70 @@ object SipUriUtils {
     }
 
     /**
+     * Placeholder labels a network / From header sends instead of a
+     * real name for a withheld caller. Exactly the five labels from
+     * the caller-identity findings, plus "restricted" — already
+     * treated as an anonymous label by BlockedMatcher's
+     * ANONYMOUS_USERS in this codebase. Nothing broader: compound
+     * labels ("Private Number", "Unknown Caller") are NOT rejected,
+     * there is no evidence a provider sends them and a real contact
+     * could carry such a name.
+     */
+    private val PLACEHOLDER_LABELS = setOf(
+        "anonymous", "unknown", "withheld", "private", "unavailable", "restricted"
+    )
+
+    /**
+     * True when a name candidate is only a placeholder label
+     * ("Anonymous", " unknown ", "\"Withheld\"") — never a real name,
+     * on any surface. Applied uniformly, including to a saved
+     * contact literally named e.g. "Unknown": the session,
+     * notification and stored-history surfaces carry only the
+     * resolved name string, with no record of where it came from,
+     * so exempting the contact at buildIdentity/historyStoreName
+     * time could not be honoured downstream and the surfaces would
+     * disagree. A placeholder-named contact therefore shows the
+     * number (isKnownContact still reports the match), and a
+     * placeholder at any precedence level falls through to the next
+     * one (contact > CNAP > From > formatted number).
+     */
+    fun isPlaceholderLabel(candidate: String): Boolean =
+        candidate.trim().trim('"', '\'').trim().lowercase() in PLACEHOLDER_LABELS
+
+    /**
      * Name to STORE in call history for a call: never a SIP URI, never
-     * a duplicate of the number. Prefers a real name, then the saved
-     * contact's name, then the formatted number.
+     * a placeholder label, never a duplicate of the number. Same
+     * precedence as buildIdentity: the saved contact's name first,
+     * then the session candidate (CNAP / From name), then the
+     * formatted number. A withheld caller with no usable number
+     * stores "Unknown" (what historyDisplay shows for such a row),
+     * never the placeholder itself.
      */
     fun historyStoreName(candidateName: String, number: String, resolvedContactName: String?): String {
+        // A placeholder "number" (sip:anonymous@…) is no number.
         val formatted = formatDisplayNumber(number)
+            .let { if (isPlaceholderLabel(it)) "" else it }
         val candidate = candidateName.trim()
-        val candidateIsRealName = candidate.isNotBlank() && !looksLikeSipUri(candidate) &&
+        val contact = resolvedContactName?.trim()
+        fun String.isRealName(): Boolean = isNotBlank() && !looksLikeSipUri(this) &&
+            !isPlaceholderLabel(this) &&
             (formatted.isBlank() ||
-                (!samePhoneNumber(candidate, formatted) && candidate != formatted))
-        if (candidateIsRealName) return candidate
-        if (!resolvedContactName.isNullOrBlank() && !looksLikeSipUri(resolvedContactName) &&
-            !samePhoneNumber(resolvedContactName, formatted)
+                (!samePhoneNumber(this, formatted) && this != formatted))
+        if (contact != null && contact.isRealName()) return contact
+        if (candidate.isRealName()) return candidate
+        if (formatted.isNotBlank()) return formatted
+        // Nothing usable: a placeholder candidate/number is a
+        // withheld caller, stored as "Unknown" (a URI candidate with
+        // no number likewise — never store the URI itself);
+        // genuinely blank input keeps the old blank fall-through.
+        return if (isPlaceholderLabel(candidate) || isPlaceholderLabel(number) ||
+            looksLikeSipUri(candidate) ||
+            (contact != null && isPlaceholderLabel(contact))
         ) {
-            return resolvedContactName
+            "Unknown"
+        } else {
+            candidate.ifBlank { number }
         }
-        return formatted.ifBlank { candidate.ifBlank { number } }
     }
 
     /** Display lines for one stored history record. Unsaved callers show
@@ -230,9 +277,13 @@ object SipUriUtils {
     data class HistoryDisplay(val name: String, val number: String)
 
     fun historyDisplay(storedName: String, storedNumber: String, storedUri: String = ""): HistoryDisplay {
+        // A placeholder "number" (sip:anonymous@…) is no number, and
+        // a stored placeholder name (old rows) is not a real name.
         val formatted = formatDisplayNumber(storedNumber.ifBlank { storedUri })
+            .let { if (isPlaceholderLabel(it)) "" else it }
         val name = storedName.trim()
         val isRealName = name.isNotBlank() && !looksLikeSipUri(name) &&
+            !isPlaceholderLabel(name) &&
             (formatted.isBlank() ||
                 (!samePhoneNumber(name, formatted) && name != formatted))
         return if (isRealName) {
@@ -240,7 +291,11 @@ object SipUriUtils {
         } else {
             HistoryDisplay(
                 name = formatted.ifBlank {
-                    if (looksLikeSipUri(name)) "Unknown" else name.ifBlank { "Unknown" }
+                    if (looksLikeSipUri(name) || isPlaceholderLabel(name)) {
+                        "Unknown"
+                    } else {
+                        name.ifBlank { "Unknown" }
+                    }
                 },
                 number = ""
             )
@@ -260,15 +315,23 @@ object SipUriUtils {
 
     fun notificationDisplay(name: String, number: String): NotificationDisplay {
         val cleanName = name.trim()
+        // A placeholder "number" (sip:anonymous@…) is no number, and
+        // a placeholder name is not a real name: a withheld caller
+        // shows the number once, or — with no usable number — the
+        // builder's generic "Incoming Call" fallback (empty title).
         val formatted = formatDisplayNumber(number)
+            .let { if (isPlaceholderLabel(it)) "" else it }
         val isRealName = cleanName.isNotBlank() && !looksLikeSipUri(cleanName) &&
+            !isPlaceholderLabel(cleanName) &&
             (formatted.isBlank() ||
                 (!samePhoneNumber(cleanName, formatted) && cleanName != formatted))
         return if (isRealName) {
             NotificationDisplay(cleanName, formatted)
         } else if (formatted.isNotBlank()) {
             NotificationDisplay(formatted, "")
-        } else if (cleanName.isNotBlank() && !looksLikeSipUri(cleanName)) {
+        } else if (cleanName.isNotBlank() && !looksLikeSipUri(cleanName) &&
+            !isPlaceholderLabel(cleanName)
+        ) {
             NotificationDisplay(cleanName, "")
         } else {
             NotificationDisplay("", "")
@@ -312,7 +375,11 @@ object SipUriUtils {
             val value = line.substringAfter(":", "").trim()
             if (value.isEmpty()) continue
             val name = extractEmbeddedName(value)
-            if (!name.isNullOrBlank() && !looksLikeSipUri(name)) return name
+            // A placeholder CNAP name ("Anonymous") is no name: keep
+            // looking (Remote-Party-ID), else fall back to From.
+            if (!name.isNullOrBlank() && !looksLikeSipUri(name) &&
+                !isPlaceholderLabel(name)
+            ) return name
         }
         return null
     }
@@ -330,7 +397,11 @@ object SipUriUtils {
         networkDisplayName: String? = null
     ): CallerIdentity {
         val extractedUser = extractUserOrNumber(rawNumberOrUri)
+        // A placeholder user part (sip:anonymous@…) is no number:
+        // it must not become the primary line or a duplicate
+        // secondary line under a placeholder name.
         val formattedNumber = formatDisplayNumber(extractedUser)
+            .let { if (isPlaceholderLabel(it)) "" else it }
 
         // The embedded name may sit in the URI ("\"Samim Mandal\" <sip:...>")
         // OR in the contact header itself — try both, and never accept a
@@ -341,20 +412,22 @@ object SipUriUtils {
         // Precedence (CNAP rules): saved contact name first, then the
         // network-provided display name (P-Asserted-Identity /
         // Remote-Party-ID), then the From display name, then the
-        // formatted +91 number.
+        // formatted +91 number. A placeholder label at any level is
+        // not a name and falls through to the next level (see
+        // isPlaceholderLabel for why the contact level is included).
         val nameCandidate = resolvedContactName?.trim()
             ?.takeIf {
-                it.isNotBlank() && !looksLikeSipUri(it) &&
+                it.isNotBlank() && !looksLikeSipUri(it) && !isPlaceholderLabel(it) &&
                     !isNumberAsName(it, formattedNumber, extractedUser)
             }
             ?: networkDisplayName?.trim()
                 ?.takeIf {
-                    it.isNotBlank() && !looksLikeSipUri(it) &&
+                    it.isNotBlank() && !looksLikeSipUri(it) && !isPlaceholderLabel(it) &&
                         !isNumberAsName(it, formattedNumber, extractedUser)
                 }
             ?: embeddedName?.takeIf { candidate ->
                 val stripped = candidate.trim().trim('"', '\'', '<', '>', ' ')
-                stripped.isNotBlank() &&
+                stripped.isNotBlank() && !isPlaceholderLabel(stripped) &&
                     !isNumberAsName(stripped, formattedNumber, extractedUser) &&
                     !looksLikeSipUri(candidate)
             }
@@ -364,7 +437,10 @@ object SipUriUtils {
         val primaryName = if (!nameCandidate.isNullOrBlank()) {
             nameCandidate
         } else {
-            formattedNumber.ifBlank { extractedUser.ifBlank { "Unknown Caller" } }
+            formattedNumber.ifBlank {
+                extractedUser.takeUnless { isPlaceholderLabel(it) }
+                    ?.ifBlank { "Unknown Caller" } ?: "Unknown Caller"
+            }
         }
 
         // Secondary line: only the formatted number, and only when the

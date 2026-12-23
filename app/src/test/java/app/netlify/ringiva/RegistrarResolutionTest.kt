@@ -240,4 +240,40 @@ class RegistrarResolutionTest {
                 transport = "TCP"))
         )
     }
+
+    // ---- v1.1.27 (audit findings 1/11): default shape pins ----
+
+    @Test
+    fun defaultAccountShapeUnchanged() {
+        // The untouched-account defaults the engine's
+        // byte-identical-defaults policy keys off: RTP range
+        // 4000-4050 (left unset in PJSIP), no caller ID (no
+        // PAI/RPID headers), IPv4, DNS SRV on with direct
+        // fallback. Changing any of these silently changes
+        // registration for every existing account.
+        val acc = account(domain = "sip.provider.example")
+        assertEquals(4000, acc.rtpPortStart)
+        assertEquals(4050, acc.rtpPortEnd)
+        assertEquals("", acc.callerId)
+        assertEquals("IPv4", acc.ipVersion)
+        assertTrue(acc.dnsSrv)
+        assertEquals(5060, SipRegistrar.registrarPort(acc))
+        assertEquals(
+            "sip:sip.provider.example",
+            SipRegistrar.registrarUri(acc)
+        )
+    }
+
+    @Test
+    fun pinnedPortKeepsDirectTarget() {
+        // An explicit non-default port pins the registrar target
+        // (RFC 3263): the URI keeps host:port and the engine does
+        // not SRV-route it.
+        val acc = account(domain = "sip.provider.example", sipPort = 5080)
+        assertEquals(5080, SipRegistrar.registrarPort(acc))
+        assertEquals(
+            "sip:sip.provider.example:5080",
+            SipRegistrar.registrarUri(acc)
+        )
+    }
 }

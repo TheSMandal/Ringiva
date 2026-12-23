@@ -4,7 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.Inet6Address
-import java.net.InetAddress
 
 data class DnsResult(
     val domain: String,
@@ -18,7 +17,12 @@ object DnsResolver {
     suspend fun resolve(domain: String): DnsResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         try {
-            val addresses = InetAddress.getAllByName(domain)
+            // v1.1.27 (audit finding 8): bounded — a stuck
+            // getAllByName must not hang the registration test.
+            val addresses = SipDnsResolver.getAllByNameBounded(domain, null, 3_000L)
+                ?: throw java.net.UnknownHostException(
+                    "DNS lookup timed out for $domain"
+                )
             val ipv4 = addresses.filterIsInstance<Inet4Address>().map { it.hostAddress ?: "" }.filter { it.isNotEmpty() }
             val ipv6 = addresses.filterIsInstance<Inet6Address>().map { it.hostAddress ?: "" }.filter { it.isNotEmpty() }
             val time = System.currentTimeMillis() - start

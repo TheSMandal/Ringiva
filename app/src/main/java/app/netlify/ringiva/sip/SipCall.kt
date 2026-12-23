@@ -19,6 +19,20 @@ enum class CallQualityRating {
 }
 
 /**
+ * In-call label for a measured rating (v1.1.27: the rating was
+ * computed from real RTCP samples but displayed nowhere). Null
+ * for UNAVAILABLE — before the first real sample the UI shows
+ * nothing, never a guessed quality.
+ */
+fun CallQualityRating.labelOrNull(): String? = when (this) {
+    CallQualityRating.EXCELLENT -> "Excellent"
+    CallQualityRating.GOOD -> "Good"
+    CallQualityRating.FAIR -> "Fair"
+    CallQualityRating.POOR -> "Poor"
+    CallQualityRating.UNAVAILABLE -> null
+}
+
+/**
  * Measured call quality. Every measured field is nullable: null means
  * "no real sample yet" and the call-quality view renders it as "—".
  * Previously these fields carried fabricated defaults (0.0% loss,

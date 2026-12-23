@@ -38,6 +38,15 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import androidx.compose.foundation.BorderStroke
 import app.netlify.ringiva.ui.theme.SteelBorder
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import app.netlify.ringiva.data.CrashReportStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class DiagnosticStep(
     val title: String,
@@ -151,13 +160,14 @@ fun SipDiagnosticsScreen(
                                     it[0] = it[0].copy(
                                         status = when {
                                             acc == null -> "Warning"
-                                            acc.status == "Registered" -> "Success"
+                                            acc.isEnabled && acc.status == "Registered" -> "Success"
                                             else -> "Warning"
                                         },
                                         details = when {
                                             acc == null -> "No SIP account configured"
-                                            acc.status == "Registered" -> "Account: ${acc.accountName} • Registered"
-                                            else -> "Account: ${acc.accountName} • Not registered (${acc.status})"
+                                            acc.isEnabled && acc.status == "Registered" -> "Account: ${acc.accountName} • Registered"
+                                            else -> "Account: ${acc.accountName} • Not registered " +
+                                                "(${if (acc.isEnabled) acc.status else "Disabled"})"
                                         }
                                     )
                                 }
@@ -313,6 +323,12 @@ fun SipDiagnosticsScreen(
             steps.forEach { step ->
                 DiagnosticStepCard(step = step)
             }
+
+            // Saved crash reports (v1.1.27): view/share the reports
+            // the uncaught-exception handler persisted. This is the
+            // only route to that evidence on a phone with no
+            // bug-report option.
+            CrashReportCard()
         }
     }
 }
@@ -402,6 +418,209 @@ private fun StatusChip(status: String) {
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * Saved crash reports card (v1.1.27), matched to the diagnostic
+ * step cards above it. Honest states only: while loading it says
+ * so; with no saved report it says none is saved and View/Share
+ * are absent (never a fake empty report); with a report it shows
+ * the real saved date(s) and offers View + Share. The report text
+ * is the redacted text the handler wrote — sharing sends exactly
+ * that, only where the user picks in the share sheet.
+ *
+ * Stated limit: only crashes the app's uncaught-exception handler
+ * saw are saved. A native-engine crash writes nothing, and this
+ * card never claims it was recorded.
+ */
+@Composable
+private fun CrashReportCard() {
+    val context = LocalContext.current
+    // null = still loading; empty = honestly none saved.
+    var reports by remember {
+        mutableStateOf<List<CrashReportStore.Report>?>(null)
+    }
+    var showReport by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        reports = withContext(Dispatchers.IO) {
+            CrashReportStore.readReports(
+                CrashReportStore.dir(context.filesDir)
+            )
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, SteelBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("crash_report_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SettingsIconCircle(icon = Icons.Default.BugReport)
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Crash Reports",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                val loaded = reports
+                when {
+                    loaded == null -> Text(
+                        text = "Checking for saved crash reports…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    loaded.isEmpty() -> {
+                        Text(
+                            text = "No crash report is saved on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "If the app crashes, the report is saved " +
+                                "here so you can view or share it. A crash " +
+                                "in the native calling engine cannot be " +
+                                "recorded.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        val dateFormat = SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm", Locale.US
+                        )
+                        loaded.forEach { report ->
+                            Text(
+                                text = "${report.label}: " +
+                                    dateFormat.format(
+                                        Date(report.lastModifiedMs)
+                                    ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Phone numbers and SIP addresses are " +
+                                "masked in the report.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showReport = true },
+                                contentPadding = PaddingValues(
+                                    horizontal = 10.dp, vertical = 4.dp
+                                ),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("crash_report_view")
+                            ) {
+                                Icon(
+                                    Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("View", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    val shareIntent = Intent(
+                                        Intent.ACTION_SEND
+                                    ).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_SUBJECT,
+                                            "Ringiva crash report"
+                                        )
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            CrashReportStore
+                                                .shareText(loaded)
+                                        )
+                                    }
+                                    try {
+                                        context.startActivity(
+                                            Intent.createChooser(
+                                                shareIntent,
+                                                "Share crash report"
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(
+                                            context,
+                                            "No app found to share with",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                contentPadding = PaddingValues(
+                                    horizontal = 10.dp, vertical = 4.dp
+                                ),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("crash_report_share")
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Share", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showReport) {
+        val loaded = reports.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showReport = false },
+            title = { Text("Crash Report", fontWeight = FontWeight.Bold) },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = CrashReportStore.shareText(loaded),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showReport = false }) {
+                    Text("Close")
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
         )
     }
 }

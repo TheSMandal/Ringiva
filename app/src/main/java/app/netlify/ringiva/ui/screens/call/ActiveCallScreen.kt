@@ -42,6 +42,7 @@ import app.netlify.ringiva.data.preferences.CallScreenConfig
 import app.netlify.ringiva.data.preferences.EndButtonStyle
 import app.netlify.ringiva.sip.ActiveCallSession
 import app.netlify.ringiva.sip.CallState
+import app.netlify.ringiva.sip.labelOrNull
 import app.netlify.ringiva.sip.formatRecordingElapsed
 import app.netlify.ringiva.ui.components.DialPadView
 import app.netlify.ringiva.ui.theme.RingivaCallRed
@@ -318,6 +319,30 @@ fun ActiveCallScreen(
                         ) {
                             Text(
                                 text = "HD",
+                                color = fg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    // Measured call quality (v1.1.27), same pill
+                    // style as the HD badge beside it. Shown only
+                    // while connected/on hold AND only once a real
+                    // RTCP sample has been rated — UNAVAILABLE
+                    // shows nothing, never a guessed quality. The
+                    // six call buttons are untouched.
+                    val qualityLabel = session.stats.rating.labelOrNull()
+                    if (qualityLabel != null &&
+                        (session.state == CallState.CONNECTED ||
+                            session.state == CallState.ON_HOLD)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = fg.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = "Quality: $qualityLabel",
                                 color = fg,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,

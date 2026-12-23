@@ -36,6 +36,13 @@ interface SipAccountDao {
     @Query("UPDATE sip_accounts SET isDefault = 1, isEnabled = 1 WHERE id = :id")
     suspend fun setDefaultAndEnable(id: Long)
 
+    /** Per-account ON/OFF switch (v1.1.27): the enabled flag and
+     *  the badge status move together in one statement, so a
+     *  switched-off account can never keep showing a stale
+     *  "Registered" (the old edit-screen save-OFF defect). */
+    @Query("UPDATE sip_accounts SET isEnabled = :enabled, status = :status WHERE id = :id")
+    suspend fun setEnabledAndStatus(id: Long, enabled: Boolean, status: String)
+
     @Query("UPDATE sip_accounts SET status = :status, lastError = :error, lastResponseCode = :code, lastRegisteredAt = :timestamp WHERE id = :id")
     suspend fun updateRegistrationStatus(id: Long, status: String, error: String?, code: Int, timestamp: Long)
 }
