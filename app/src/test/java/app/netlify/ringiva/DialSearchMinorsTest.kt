@@ -127,7 +127,7 @@ class DialSearchMinorsTest {
             if (i == total - 1) {
                 record("Oldest Caller", "9000000001", 1L)
             } else {
-                record("Caller $i", "9100000%03d".format(i % 1000), 1000L + i)
+                record("Caller $i", "91%08d".format(i), 1000L + i)
             }
         }
         assertTrue(
