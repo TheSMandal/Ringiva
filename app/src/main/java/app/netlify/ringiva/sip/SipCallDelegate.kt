@@ -20,6 +20,58 @@ class SipCallDelegate(
     // the native delete.
     private val deleteClaimed = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    // Phantom-ring guard (v1.1.28): disconnect is terminal for this
+    // delegate. The flag is set before engine disconnect handling so
+    // an async incoming-setup/main-thread publish that was already
+    // queued can see that the caller is gone. A reused PJSIP call id
+    // gets a different delegate, so this cannot poison the next call.
+    @Volatile
+    private var disconnectObserved: Boolean = false
+
+    @Volatile
+    private var lastInviteStateName: String? = null
+
+    val hasDisconnected: Boolean
+        get() = disconnectObserved
+
+    /**
+     * True only while this exact delegate may still start/continue
+     * an incoming alert. [checkNativeState] is used on the PJSIP
+     * thread during setup (where a CANCEL may have landed natively
+     * before its callback ran); main/service paths use the observed
+     * state instead of touching native call info off-thread.
+     */
+    fun isAliveForIncomingRing(checkNativeState: Boolean): Boolean {
+        val inviteStateName = if (checkNativeState) {
+            try {
+                SipEngine.registerCurrentThreadEx()
+                info?.state?.toString()
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            // A delegate created by onIncomingCall is incoming until
+            // a callback reports otherwise.
+            lastInviteStateName ?: "PJSIP_INV_STATE_INCOMING"
+        }
+        return IncomingCallLivenessPolicy.canStartRinging(
+            isCurrentDelegate = callMap[callId] === this,
+            disconnectObserved = disconnectObserved,
+            inviteStateName = inviteStateName
+        )
+    }
+
+    /** Real final SIP status for a caller-gone history record, when
+     *  PJSIP still exposes it; (0, "") when it does not. */
+    fun finalStatusForHistory(): Pair<Int, String> = try {
+        SipEngine.registerCurrentThreadEx()
+        val ci = info
+        val code = try { ci?.lastStatusCode?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
+        code to (ci?.lastReason ?: "")
+    } catch (_: Throwable) {
+        0 to ""
+    }
+
     val effectiveCallId: Int
         get() {
             if (deleteClaimed.get()) return callId
@@ -32,6 +84,7 @@ class SipCallDelegate(
         }
 
     override fun delete() {
+        disconnectObserved = true
         if (!deleteClaimed.compareAndSet(false, true)) return
         try {
             super.delete()
@@ -217,6 +270,13 @@ class SipCallDelegate(
         } ?: return
 
         val state = ci.state
+        lastInviteStateName = state?.toString()
+        if (state == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED) {
+            // Before any other disconnect work: queued incoming
+            // setup/publish/service alert paths must see this call
+            // as gone and must not ring for it.
+            disconnectObserved = true
+        }
         val statusCode = try { ci.lastStatusCode?.swigValue() ?: 0 } catch (_: Throwable) { 0 }
         val statusText = ci.lastReason ?: ""
 

@@ -690,6 +690,32 @@ object SipEngine {
     private var lastActiveSessionForHistory: ActiveCallSession? = null
     private val recordedCallHistoryKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
+    /** Exactly-once history claim shared by disconnect handling,
+     *  user reject, and caller-gone-before-ring setup aborts. */
+    internal fun claimCallHistoryRecord(key: String): Boolean =
+        recordedCallHistoryKeys.add(key)
+
+    /** Observed-state liveness for main/service alert paths. Native
+     *  state is checked separately on the PJSIP thread during setup. */
+    internal fun isIncomingCallAlive(callId: String?): Boolean {
+        val callIdInt = callId?.toIntOrNull() ?: return false
+        return callMap[callIdInt]?.isAliveForIncomingRing(checkNativeState = false) == true
+    }
+
+    /** Drop a published incoming session whose delegate is already
+     *  gone (defence in depth; disconnect normally clears it first). */
+    internal fun clearIncomingCallIfStale(callId: String): Boolean {
+        if (_incomingCall.value?.callId != callId || isIncomingCallAlive(callId)) {
+            return false
+        }
+        _incomingCall.value = null
+        // Keep lastActiveSessionForHistory: disconnect handling may
+        // not have run yet and still needs it to record this call
+        // Missed exactly once.
+        releaseIncomingWakeLock()
+        return true
+    }
+
     fun acquireIncomingWakeLock() {
         try {
             wakeLockManager?.acquireIncomingWakeLock(60_000L)
@@ -2620,6 +2646,19 @@ object SipEngine {
         runOnPjsipThread {
             registerCurrentThreadEx()
             val call = callMap[callIdInt]
+            if (call != null && !call.isAliveForIncomingRing(checkNativeState = true)) {
+                // Caller hung up before the tap was processed. Do
+                // not answer a dead invite or publish an active
+                // phantom; disconnect handling records it Missed.
+                SipLogger.log(TAG, "answerIncomingCall refused: call $callIdInt already ended", true)
+                Handler(Looper.getMainLooper()).post {
+                    if (_incomingCall.value?.callId == incoming.callId) {
+                        _incomingCall.value = null
+                    }
+                    releaseIncomingWakeLock()
+                }
+                return@runOnPjsipThread
+            }
             if (call != null) {
                 try {
                     val prm = CallOpParam().apply {
@@ -2655,9 +2694,17 @@ object SipEngine {
         // session. The lastActiveSessionForHistory fallback could
         // write a Rejected record for a stale prior call.
         val incoming = _incomingCall.value
+        if (incoming != null && !isIncomingCallAlive(incoming.callId)) {
+            // Caller already hung up: this is a Missed call for
+            // disconnect handling to record, not a user Rejected
+            // record written against a dead invite.
+            _incomingCall.value = null
+            releaseIncomingWakeLock()
+            return
+        }
         if (incoming != null) {
             val key = "${incoming.callId}-${incoming.startTimeMs}"
-            if (recordedCallHistoryKeys.add(key)) {
+            if (claimCallHistoryRecord(key)) {
                 val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
                 // Never store a raw SIP URI as the caller name (PJSIP
                 // hands the URI in bracketed/unbracketed forms) and
@@ -2884,10 +2931,34 @@ object SipEngine {
     }
 
     internal fun onCallDisconnectedInternal(callId: Int, statusCode: Int, reasonMsg: String) {
+        // Only this call's own session may be recorded/cleared. The
+        // old any-session fallback could record a previous call when
+        // a caller hung up before incoming setup published a session.
+        val disconnectedCallId = callId.toString()
+        val activeSession = _activeCall.value?.takeIf {
+            IncomingCallLivenessPolicy.isSessionForDisconnect(disconnectedCallId, it.callId)
+        }
+        val incomingSession = _incomingCall.value?.takeIf {
+            IncomingCallLivenessPolicy.isSessionForDisconnect(disconnectedCallId, it.callId)
+        }
+        val session = activeSession ?: incomingSession
+            ?: lastActiveSessionForHistory?.takeIf {
+                IncomingCallLivenessPolicy.isSessionForDisconnect(disconnectedCallId, it.callId)
+            }
+        SipAudioController.clearPendingDtmf(callId)
+        if (session == null) {
+            // Caller hung up before a session was published (or a
+            // busy/blocked call ended): setup already recorded it
+            // where required. Do not stop another live call's
+            // timer/recording/audio or release its wake lock.
+            VoipConnectionService.disconnectConnection(callId, DisconnectCause.REMOTE)
+            schedulePendingNat64Upgrades()
+            return
+        }
+
         stopCallTimer()
         // Next call starts from the default route again (FIX 1.1.23).
         preferredAudioRoute = null
-        SipAudioController.clearPendingDtmf(callId)
         releaseIncomingWakeLock()
         if (::appContext.isInitialized && RecordingManager.isRecordingActive()) {
             RecordingManager.stopRecording(appContext)
@@ -2896,7 +2967,17 @@ object SipEngine {
         // delay so the busy tone is not cut off.
         audioRouter?.restoreAudio(statusCode)
 
-        val session = _activeCall.value ?: _incomingCall.value ?: lastActiveSessionForHistory
+        if (incomingSession != null) {
+            // Caller hung up while ringing: clear NOW so ringtone,
+            // vibration, notification and full-screen UI stop at
+            // once. The old shared 1.2 s delay kept all of them
+            // alive after the call was already gone. (An answered
+            // call keeps its short disconnected display below.)
+            _incomingCall.value = null
+            if (lastActiveSessionForHistory?.callId == disconnectedCallId) {
+                lastActiveSessionForHistory = null
+            }
+        }
         // The SIP call ended without the Telecom Connection being
         // told — e.g. the caller hung up while still ringing, or the
         // user answered/declined from the in-app screen. Drop the
@@ -2912,7 +2993,7 @@ object SipEngine {
         VoipConnectionService.disconnectConnection(callId, disconnectCause)
         if (session != null) {
             val key = "${session.callId}-${session.startTimeMs}"
-            if (recordedCallHistoryKeys.add(key)) {
+            if (claimCallHistoryRecord(key)) {
                 val now = System.currentTimeMillis()
                 val duration = if (session.connectTimeMs > 0L) {
                     ((now - session.connectTimeMs) / 1000L).coerceAtLeast(0L)
@@ -2976,13 +3057,17 @@ object SipEngine {
         schedulePendingNat64Upgrades()
 
         Handler(Looper.getMainLooper()).postDelayed({
-            if (_activeCall.value?.callId == callId.toString()) {
+            if (_activeCall.value?.callId == disconnectedCallId) {
                 _activeCall.value = null
             }
-            if (_incomingCall.value?.callId == callId.toString()) {
+            if (_incomingCall.value?.callId == disconnectedCallId) {
                 _incomingCall.value = null
             }
-            lastActiveSessionForHistory = null
+            // Only this call's history snapshot: an unconditional
+            // clear could erase a newer call's snapshot.
+            if (lastActiveSessionForHistory?.callId == disconnectedCallId) {
+                lastActiveSessionForHistory = null
+            }
         }, 1200L)
     }
 

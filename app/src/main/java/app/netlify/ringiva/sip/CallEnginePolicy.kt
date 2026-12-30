@@ -29,6 +29,45 @@ object CallBusyPolicy {
         activeCallId == null && incomingCallId == null
 }
 
+/**
+ * Phantom-ring guard (v1.1.28): an incoming call may start alerting
+ * only while the exact delegate that received the INVITE is still
+ * current, no disconnect has been observed for it, and PJSIP still
+ * reports the invite as incoming/early. The setup path is async and
+ * can spend time resolving the caller or checking blocked numbers;
+ * a caller who hangs up during that window must become a Missed
+ * record, never a ringtone, notification or full-screen call.
+ */
+object IncomingCallLivenessPolicy {
+
+    fun canStartRinging(
+        isCurrentDelegate: Boolean,
+        disconnectObserved: Boolean,
+        inviteStateName: String?
+    ): Boolean =
+        isCurrentDelegate && !disconnectObserved &&
+            (inviteStateName == "PJSIP_INV_STATE_INCOMING" ||
+                inviteStateName == "PJSIP_INV_STATE_EARLY")
+
+    /** A service start may alert only for the exact session that is
+     *  still published and alive; a delayed start for a call that
+     *  already ended must not post a stale notification/full-screen. */
+    fun canAlertFromService(
+        requestedCallId: String?,
+        currentIncomingCallId: String?,
+        isAlive: Boolean
+    ): Boolean =
+        requestedCallId != null &&
+            requestedCallId == currentIncomingCallId &&
+            isAlive
+
+    /** Disconnect handling may clear/record only its own session. */
+    fun isSessionForDisconnect(
+        disconnectedCallId: String,
+        sessionCallId: String?
+    ): Boolean = sessionCallId != null && disconnectedCallId == sessionCallId
+}
+
 /** M-21: DTMF digits are exactly 0-9, * and #. Anything else (letters,
  *  SIP URI fragments, control chars) must never reach dialDtmf/INFO. */
 object DtmfPolicy {

@@ -120,6 +120,7 @@ class SipAccountDelegate(
             return
         }
         log("onIncomingCall received from PJSIP: callId=$callId for account $accountId", false)
+        val incomingStartTimeMs = System.currentTimeMillis()
 
         // CNAP: read the network-provided caller name from the INVITE
         // headers (P-Asserted-Identity / Remote-Party-ID) NOW.
@@ -187,6 +188,37 @@ class SipAccountDelegate(
                         } catch (_: Throwable) {
                             null
                         }
+                        val dndSilenced = isDndSilenced(dndConfig, matchedContact, remoteUri, remoteContact)
+                        val session = ActiveCallSession(
+                            callId = callId.toString(),
+                            remoteName = identity.displayName,
+                            remoteNumber = identity.displayNumber.ifBlank { identity.displayName },
+                            remoteSipUri = remoteUri,
+                            accountName = accountEntity.accountName,
+                            isIncoming = true,
+                            state = CallState.INCOMING,
+                            startTimeMs = incomingStartTimeMs,
+                            isDndSilenced = dndSilenced,
+                            stats = CallQualityStats(
+                                codec = "Negotiating...",
+                                packetLossPct = null,
+                                jitterMs = null,
+                                rttMs = null,
+                                rtpStatus = "180 Ringing (Incoming Alert)",
+                                networkType = "Unknown",
+                                audioRoute = "Unknown"
+                            )
+                        )
+                        // Phantom-ring guard (v1.1.28): caller-ID
+                        // resolution above can wait on the database.
+                        // If the caller hung up meanwhile, record a
+                        // Missed call and alert nothing — no 180, no
+                        // session, no service, no Telecom report.
+                        if (!call.isAliveForIncomingRing(checkNativeState = true)) {
+                            log("Incoming call $callId ended before ringing; recording Missed without alerting", false)
+                            insertMissedCallRecord(session, call)
+                            return@runOnPjsipThread
+                        }
                         // FIX (1.1.25, R-04): no call-waiting guard
                         // existed — a second INVITE rang over a live
                         // call and answering orphaned call #1 with the
@@ -212,7 +244,6 @@ class SipAccountDelegate(
                             return@runOnPjsipThread
                         }
                         val blockReason = resolveBlockReason(remoteUri, remoteContact, matchedContact, dndConfig)
-                        val dndSilenced = isDndSilenced(dndConfig, matchedContact, remoteUri, remoteContact)
                         if (blockReason != null) {
                             log("Incoming call from $remoteUri rejected ($blockReason): answering 486 Busy Here", false)
                             try {
@@ -226,6 +257,14 @@ class SipAccountDelegate(
                             insertBlockedCallRecord(identity, remoteUri, blockReason)
                             return@runOnPjsipThread
                         }
+                        // Blocked-list lookup can also wait (bounded
+                        // 2 s): re-check before telling the caller we
+                        // are ringing or publishing any alert state.
+                        if (!call.isAliveForIncomingRing(checkNativeState = true)) {
+                            log("Incoming call $callId ended during blocked/DND checks; recording Missed without alerting", false)
+                            insertMissedCallRecord(session, call)
+                            return@runOnPjsipThread
+                        }
 
                         // Answer with 180 Ringing to notify the caller we are alerting
                         val ringPrm = CallOpParam().apply {
@@ -237,36 +276,30 @@ class SipAccountDelegate(
                             log("Failed to answer 180 Ringing: ${e.message}", true)
                         }
 
-                        val session = ActiveCallSession(
-                            callId = callId.toString(),
-                            remoteName = identity.displayName,
-                            remoteNumber = identity.displayNumber.ifBlank { identity.displayName },
-                            remoteSipUri = remoteUri,
-                            accountName = accountEntity.accountName,
-                            isIncoming = true,
-                            state = CallState.INCOMING,
-                            startTimeMs = System.currentTimeMillis(),
-                            isDndSilenced = dndSilenced,
-                            stats = CallQualityStats(
-                                codec = "Negotiating...",
-                                packetLossPct = null,
-                                jitterMs = null,
-                                rttMs = null,
-                                rtpStatus = "180 Ringing (Incoming Alert)",
-                                networkType = "Unknown",
-                                audioRoute = "Unknown"
-                            )
-                        )
-
-                        // A DND-silenced call must NOT wake the screen:
-                        // the incoming wake lock is FULL_WAKE_LOCK +
-                        // ACQUIRE_CAUSES_WAKEUP, so acquiring it would
-                        // light the display — the opposite of DND.
-                        if (!dndSilenced) {
-                            SipEngine.acquireIncomingWakeLock()
+                        // Final setup gate: a CANCEL can land while
+                        // the 180 answer is being sent. Only a call
+                        // still incoming/early may publish a session.
+                        if (!call.isAliveForIncomingRing(checkNativeState = true)) {
+                            log("Incoming call $callId ended before alert publish; recording Missed without alerting", false)
+                            insertMissedCallRecord(session, call)
+                            return@runOnPjsipThread
                         }
+
                         sessionEstablished = true
                         Handler(Looper.getMainLooper()).post {
+                            // Last race window: disconnect may have
+                            // been observed after setup finished but
+                            // before this main-thread publish ran.
+                            // Publish/alert only if still alive; the
+                            // wake lock is taken by
+                            // setIncomingCallSession after this gate
+                            // (and never for a DND-silenced call).
+                            if (!call.isAliveForIncomingRing(checkNativeState = false)) {
+                                log("Incoming call $callId ended before main-thread publish; recording Missed without alerting", false)
+                                insertMissedCallRecord(session, call)
+                                SipEngine.releaseIncomingWakeLock()
+                                return@post
+                            }
                             SipEngine.setIncomingCallSession(session)
                             // Alert background service and Telecom.
                             // Silenced calls skip the Telecom report:
@@ -276,6 +309,7 @@ class SipAccountDelegate(
                             // the silenced flag) is the only alert.
                             app.netlify.ringiva.service.VoipCallService.startServiceForIncomingCall(
                                 appContext,
+                                callId.toString(),
                                 identity.displayNumber.ifBlank { identity.displayName },
                                 identity.displayName,
                                 accountEntity.accountName,
@@ -414,6 +448,53 @@ class SipAccountDelegate(
             nowMinutes in startMinutes until endMinutes
         } else {
             nowMinutes >= startMinutes || nowMinutes < endMinutes
+        }
+    }
+
+    /**
+     * Caller hung up before any alert was published (v1.1.28
+     * phantom-ring guard). Disconnect handling cannot record this
+     * call from a session that was never published, so record the
+     * Missed entry here — exactly once via the engine history claim
+     * shared with disconnect/reject handling.
+     */
+    private fun insertMissedCallRecord(
+        session: ActiveCallSession,
+        call: SipCallDelegate
+    ) {
+        val key = "${session.callId}-${session.startTimeMs}"
+        if (!SipEngine.claimCallHistoryRecord(key)) return
+        val (statusCode, reason) = call.finalStatusForHistory()
+        val resolver = app.netlify.ringiva.data.CallerIdResolver.getInstance(appContext)
+        val finalName = app.netlify.ringiva.data.SipUriUtils.historyStoreName(
+            session.remoteName,
+            session.remoteNumber,
+            resolver.resolveExact(session.remoteNumber)?.name
+        )
+        val record = CallRecordEntity(
+            callerName = finalName,
+            callerNumber = session.remoteNumber,
+            sipUri = session.remoteSipUri,
+            accountName = session.accountName,
+            callType = "Missed",
+            timestamp = session.startTimeMs,
+            durationSeconds = 0,
+            sipResponse = when {
+                statusCode > 0 && reason.isNotBlank() -> "$statusCode $reason"
+                statusCode > 0 -> statusCode.toString()
+                else -> "Caller hung up before answer"
+            }
+            // transport/codec/network keep honest "Unknown"
+            // defaults: nothing was measured for a call that never
+            // rang.
+        )
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                RingivaDatabase.getInstance(appContext).callRecordDao().insertCall(record)
+                log("Persisted missed-call history entry for ${record.callerNumber}", false)
+            } catch (e: Exception) {
+                log("Failed to persist missed-call record: ${e.message}", true)
+            }
         }
     }
 

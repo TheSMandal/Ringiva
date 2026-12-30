@@ -8,6 +8,7 @@ import app.netlify.ringiva.sip.DndRingPolicy
 import app.netlify.ringiva.sip.DtmfBuffer
 import app.netlify.ringiva.sip.DtmfPolicy
 import app.netlify.ringiva.sip.HoldReconcilePolicy
+import app.netlify.ringiva.sip.IncomingCallLivenessPolicy
 import app.netlify.ringiva.sip.OutgoingAccountChoice
 import app.netlify.ringiva.sip.OutgoingAccountPolicy
 import app.netlify.ringiva.sip.RecordingGatePolicy
@@ -48,6 +49,79 @@ class CallEnginePolicyTest {
         assertTrue(CallBusyPolicy.canStartOutgoing(null, null))
         assertFalse(CallBusyPolicy.canStartOutgoing("1", null))
         assertFalse(CallBusyPolicy.canStartOutgoing(null, "1"))
+    }
+
+    // ---- Phantom-ring liveness guard ----
+
+    @Test
+    fun ringingStartsOnlyForCurrentLiveIncomingOrEarlyCall() {
+        assertTrue(
+            IncomingCallLivenessPolicy.canStartRinging(
+                isCurrentDelegate = true,
+                disconnectObserved = false,
+                inviteStateName = "PJSIP_INV_STATE_INCOMING"
+            )
+        )
+        assertTrue(
+            IncomingCallLivenessPolicy.canStartRinging(
+                isCurrentDelegate = true,
+                disconnectObserved = false,
+                inviteStateName = "PJSIP_INV_STATE_EARLY"
+            )
+        )
+    }
+
+    @Test
+    fun callerHangupDuringSetupNeverStartsRinging() {
+        // Disconnect callback already observed.
+        assertFalse(
+            IncomingCallLivenessPolicy.canStartRinging(
+                isCurrentDelegate = true,
+                disconnectObserved = true,
+                inviteStateName = "PJSIP_INV_STATE_DISCONNECTED"
+            )
+        )
+        // Native state is disconnected even if the callback is queued.
+        assertFalse(
+            IncomingCallLivenessPolicy.canStartRinging(
+                isCurrentDelegate = true,
+                disconnectObserved = false,
+                inviteStateName = "PJSIP_INV_STATE_DISCONNECTED"
+            )
+        )
+        // Delegate was removed/replaced before setup finished.
+        assertFalse(
+            IncomingCallLivenessPolicy.canStartRinging(
+                isCurrentDelegate = false,
+                disconnectObserved = false,
+                inviteStateName = "PJSIP_INV_STATE_INCOMING"
+            )
+        )
+        // Unknown/progressed states do not start an incoming alert.
+        assertFalse(
+            IncomingCallLivenessPolicy.canStartRinging(true, false, null)
+        )
+        assertFalse(
+            IncomingCallLivenessPolicy.canStartRinging(
+                true, false, "PJSIP_INV_STATE_CONFIRMED"
+            )
+        )
+    }
+
+    @Test
+    fun delayedServiceStartAlertsOnlyForExactLiveSession() {
+        assertTrue(IncomingCallLivenessPolicy.canAlertFromService("7", "7", true))
+        assertFalse(IncomingCallLivenessPolicy.canAlertFromService("7", null, true))
+        assertFalse(IncomingCallLivenessPolicy.canAlertFromService("7", "8", true))
+        assertFalse(IncomingCallLivenessPolicy.canAlertFromService("7", "7", false))
+        assertFalse(IncomingCallLivenessPolicy.canAlertFromService(null, "7", true))
+    }
+
+    @Test
+    fun disconnectClearsAndRecordsOnlyItsOwnSession() {
+        assertTrue(IncomingCallLivenessPolicy.isSessionForDisconnect("7", "7"))
+        assertFalse(IncomingCallLivenessPolicy.isSessionForDisconnect("7", "8"))
+        assertFalse(IncomingCallLivenessPolicy.isSessionForDisconnect("7", null))
     }
 
     // ---- M-21 DTMF ----

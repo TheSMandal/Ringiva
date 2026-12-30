@@ -14,6 +14,7 @@ import app.netlify.ringiva.R
 import app.netlify.ringiva.audio.AudioRouteManager
 import app.netlify.ringiva.audio.RingtonePlayer
 import app.netlify.ringiva.sip.CallState
+import app.netlify.ringiva.sip.IncomingCallLivenessPolicy
 import app.netlify.ringiva.sip.SipEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +124,9 @@ class VoipCallService : Service() {
         const val ACTION_HANGUP = "app.netlify.ringiva.action.HANGUP"
         const val ACTION_MUTE = "app.netlify.ringiva.action.MUTE"
         const val ACTION_SPEAKER = "app.netlify.ringiva.action.SPEAKER"
+        // Exact incoming call a service start belongs to, so a
+        // delayed start cannot alert for a call that already ended.
+        const val EXTRA_CALL_ID = "app.netlify.ringiva.EXTRA_CALL_ID"
         // Absolute target state carried by the notification
         // Mute/Speaker actions (m-04) — set, never blind-toggle.
         const val EXTRA_TARGET_MUTED = "app.netlify.ringiva.EXTRA_TARGET_MUTED"
@@ -198,6 +202,7 @@ class VoipCallService : Service() {
 
         fun startServiceForIncomingCall(
             context: Context,
+            callId: String,
             number: String,
             name: String,
             accountName: String,
@@ -208,6 +213,7 @@ class VoipCallService : Service() {
         ) {
             val intent = Intent(context, VoipCallService::class.java).apply {
                 action = ACTION_INCOMING_CALL
+                putExtra(EXTRA_CALL_ID, callId)
                 putExtra("number", number)
                 putExtra("name", name)
                 putExtra("accountName", accountName)
@@ -473,6 +479,16 @@ class VoipCallService : Service() {
         serviceScope.launch {
             sipEngine.incomingCall.collectLatest { incoming ->
                 if (incoming != null) {
+                    if (!sipEngine.isIncomingCallAlive(incoming.callId)) {
+                        // Published session outlived its delegate
+                        // (caller hung up in a race window): never
+                        // ring/notify/launch for it. Clearing emits
+                        // null, which stops ringing and finishes.
+                        ringtonePlayer.stopRinging()
+                        fullScreenLaunchedForCallId = null
+                        sipEngine.clearIncomingCallIfStale(incoming.callId)
+                        return@collectLatest
+                    }
                     hasCallStarted = true
                     if (incoming.isDndSilenced) {
                         // Phone-like DND: no ring (per the silence
@@ -632,38 +648,58 @@ class VoipCallService : Service() {
                 }
             }
             ACTION_INCOMING_CALL -> {
-                hasCallStarted = true
-                val number = intent.getStringExtra("number") ?: ""
-                val name = intent.getStringExtra("name") ?: ""
-                // Same DND-silence branch as the incoming collector:
-                // a silenced call gets the quiet notification and NO
-                // full-screen launch.
-                val silenced = intent.getBooleanExtra("dnd_silenced", false)
-                // FIX (1.1.19): post only when this call's switch is
-                // ON. The full-screen launch below runs regardless.
-                val showNotif = if (silenced) {
-                    notificationConfig().silencedCall
-                } else {
-                    notificationConfig().incomingCall
-                }
-                if (showNotif) {
-                    val notif = if (silenced) {
-                        buildSilentIncomingCallNotification(name, number)
-                    } else {
-                        buildIncomingCallNotification(name, number)
-                    }
-                    safeStartForeground(notif, true)
-                } else {
-                    dropForegroundNotification()
-                }
-                if (!silenced) {
-                    // Same direct launch as the incoming collector (guarded
-                    // by call id, so the two paths never double-launch).
-                    // The session may not be set yet when the service is
-                    // started; fall back to the number as the guard key.
-                    launchFullScreenIncomingCall(
-                        sipEngine.incomingCall.value?.callId ?: "number:$number"
+                val requestedCallId = intent.getStringExtra(EXTRA_CALL_ID)
+                val currentIncoming = sipEngine.incomingCall.value
+                if (!IncomingCallLivenessPolicy.canAlertFromService(
+                        requestedCallId = requestedCallId,
+                        currentIncomingCallId = currentIncoming?.callId,
+                        isAlive = sipEngine.isIncomingCallAlive(requestedCallId)
                     )
+                ) {
+                    // Delayed start for a call that already ended
+                    // (caller hung up): post no incoming/silent
+                    // notification and launch no full-screen UI.
+                    // Only when nothing else is live do we stop the
+                    // ring and remove the generic foreground
+                    // notification that may have been posted above;
+                    // a different live call keeps its alert/service
+                    // untouched (its collector owns the notification).
+                    if (noCallRemains()) {
+                        ringtonePlayer.stopRinging()
+                        dropForegroundNotification()
+                        finishService()
+                    }
+                } else {
+                    hasCallStarted = true
+                    val number = intent.getStringExtra("number") ?: ""
+                    val name = intent.getStringExtra("name") ?: ""
+                    // Same DND-silence branch as the incoming collector:
+                    // a silenced call gets the quiet notification and NO
+                    // full-screen launch.
+                    val silenced = intent.getBooleanExtra("dnd_silenced", false)
+                    // FIX (1.1.19): post only when this call's switch is
+                    // ON. The full-screen launch below runs regardless.
+                    val showNotif = if (silenced) {
+                        notificationConfig().silencedCall
+                    } else {
+                        notificationConfig().incomingCall
+                    }
+                    if (showNotif) {
+                        val notif = if (silenced) {
+                            buildSilentIncomingCallNotification(name, number)
+                        } else {
+                            buildIncomingCallNotification(name, number)
+                        }
+                        safeStartForeground(notif, true)
+                    } else {
+                        dropForegroundNotification()
+                    }
+                    if (!silenced) {
+                        // Same direct launch as the incoming collector
+                        // (guarded by call id, so the two paths never
+                        // double-launch).
+                        launchFullScreenIncomingCall(requestedCallId!!)
+                    }
                 }
             }
             ACTION_ANSWER -> {

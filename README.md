@@ -7,7 +7,7 @@
 <p align="center"><b>Premium modern SIP / VoIP calling, made simple.</b></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.27-22c55e.svg" alt="Version 1.1.27" />
+  <img src="https://img.shields.io/badge/version-1.1.28-22c55e.svg" alt="Version 1.1.28" />
   <img src="https://img.shields.io/badge/platform-Android%207.0%2B-green.svg" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.x-7F52FF.svg" alt="Kotlin" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg" alt="Jetpack Compose" />
@@ -29,6 +29,7 @@
 ## Contents
 
 - [About](#about)
+- [What's new in 1.1.28](#whats-new-in-1128)
 - [What's new in 1.1.27](#whats-new-in-1127)
 - [What's new in 1.1.26](#whats-new-in-1126)
 - [What's new in 1.1.25](#whats-new-in-1125)
@@ -54,6 +55,29 @@ registration, calling, audio and call history on your phone.
 - **Light & dark mode** — Dark, Light, or System Default, from Settings.
 - **Private by design** — SIP credentials are stored with Android Keystore-backed
   encryption, and passwords are never shown in the UI.
+
+## What's new in 1.1.28
+
+A focused incoming-call reliability fix. The design is unchanged.
+
+- **No phantom ring after the caller hangs up.** Ringiva now checks
+  that the exact incoming call is still alive before it sends
+  180 Ringing, publishes the incoming screen, starts the ringtone or
+  notification, or reports the call to the system. If the caller
+  hangs up while the caller name, blocked list or DND checks are
+  still running, the call is recorded once as Missed and nothing
+  rings.
+- **Ringing stops at once when the caller gives up.** A ringing
+  session is cleared immediately on disconnect, so the ringtone,
+  vibration, notification and full-screen call screen do not linger
+  after the call has already ended.
+- **Delayed alerts cannot resurrect an ended call.** The call
+  service now carries the exact call id and refuses to post an
+  incoming notification or launch the full-screen screen for a call
+  that is no longer the live incoming session.
+
+Installs over v1.1.27 without uninstall; accounts, contacts,
+favourites, blocked numbers, history and recordings carry over.
 
 ## What's new in 1.1.27
 
@@ -259,16 +283,16 @@ Infinix XOS · Lenovo ZUI · LG UX · HTC Sense
 ### Step 1 — Download the APK
 
 1. Open the [**Releases page**](https://github.com/TheSMandal/Ringiva/releases).
-2. Open the latest release (for example `v1.1.27`).
+2. Open the latest release (for example `v1.1.28`).
 3. Download the APK for your phone's CPU (most modern phones are
    **arm64-v8a**; older/32-bit phones use **armeabi-v7a**; Intel-based
    phones/tablets use **x86_64** or **x86**; **universal** contains all
    four and works everywhere but is the largest file):
-   - `Ringiva-1.1.27-arm64-v8a.apk` — most Android phones (64-bit ARM)
-   - `Ringiva-1.1.27-armeabi-v7a.apk` — older 32-bit ARM phones
-   - `Ringiva-1.1.27-x86_64.apk` — 64-bit Intel phones/tablets
-   - `Ringiva-1.1.27-x86.apk` — 32-bit Intel phones/tablets
-   - `Ringiva-1.1.27-universal.apk` — all CPUs in one file
+   - `Ringiva-1.1.28-arm64-v8a.apk` — most Android phones (64-bit ARM)
+   - `Ringiva-1.1.28-armeabi-v7a.apk` — older 32-bit ARM phones
+   - `Ringiva-1.1.28-x86_64.apk` — 64-bit Intel phones/tablets
+   - `Ringiva-1.1.28-x86.apk` — 32-bit Intel phones/tablets
+   - `Ringiva-1.1.28-universal.apk` — all CPUs in one file
 
 > **1.1.13 is a new app — uninstall VoiPhone first.** Ringiva uses the
 > new package name `app.netlify.ringiva`, so Android treats it as a different
@@ -393,7 +417,7 @@ and `local.properties`.
 **App details**
 
 - **Package:** `app.netlify.ringiva`
-- **Version:** 1.1.27 (`versionCode` 29)
+- **Version:** 1.1.28 (`versionCode` 30)
 - **minSdk:** 24 (Android 7.0) · **targetSdk:** 36
 - **Stack:** Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow,
   PJSIP (`pjsua2`) for the SIP engine
